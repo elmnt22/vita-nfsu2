@@ -3029,6 +3029,26 @@ static const char *BLOOM_FINAL_FS = BLOOM_FINAL_LUT("", "");
 static const char *BLOOM_FINAL_DOF_FS = BLOOM_FINAL_LUT(FIN_DOF_DECL, FIN_DOF_MIX);
 static const char *BLOOM_FINAL_POLY_FS = BLOOM_FINAL_POLY("", "");
 static const char *BLOOM_FINAL_POLY_DOF_FS = BLOOM_FINAL_POLY(FIN_DOF_DECL, FIN_DOF_MIX);
+/* The polynomial treatment for the plain in-game frame, with the inputs that
+   are constant there folded away: no speed blur, no DOF, flash (1,1,1) (the
+   scene texture is <= 1, so the min is a no-op), no alpha lift (mix by 0),
+   bloom on (x1), no letterbox (step always 1). Same arithmetic as
+   BLOOM_FINAL_POLY on those inputs, fewer instructions per pixel in the one
+   pass that scales with the screen. bloom_composite_ picks it per frame;
+   ux0:data/NFSU2/finfull.txt keeps the full shader (A/B). */
+static const char *BLOOM_FINAL_FAST_FS =
+    GLSL_HEADER
+    "varying vec2 vUV; uniform sampler2D uTex; uniform sampler2D uGlow;\n"
+    "void main(){\n"
+    "  vec3 c=texture2D(uTex,vUV).rgb;\n"
+    "  c.b=((0.040048*c.b+0.139653)*c.b+0.820287)*c.b-0.000106;\n"
+    "  c=clamp(c+clamp(1.0-(max(c.r,c.g)-c.b),0.0,1.0)*0.01,0.0,1.0);\n"
+    "  vec4 q=vec4(c,dot(c,vec3(0.3,0.59,0.11)));\n"
+    "  vec4 lo=((0.360683*q+0.382482)*q+0.789274)*q-0.000070;\n"
+    "  vec4 hi=((0.321546*q-1.239069)*q+2.232983)*q-0.315162;\n"
+    "  vec4 g=clamp(mix(lo,hi,step(0.4,q)),0.0,1.0);\n"
+    "  gl_FragColor=vec4(mix(g.rgb,c,g.a)+texture2D(uGlow,vUV).rgb,1.0);\n"
+    "}\n";
 /* the DOF blur passes: the bloom's tap grid on the plain frame */
 static const char *DOF_BLUR_FS =
     GLSL_HEADER
@@ -3063,6 +3083,7 @@ static struct {
     GLuint ob, blur, glow, obblur, glow2;   /* obblur+glow2: the fused chain */
     GLint blur_step, glow_step, obblur_step, glow2_step;
     struct { GLuint p; GLint vt, bloom, lift, flash, lbh, dof, speed; } fin[2];   /* plain, depth of field */
+    GLuint fin_fast;           /* BLOOM_FINAL_FAST_FS, 0 = always the full shader */
     GLuint speed; GLint speed_ofs;   /* the speed blur passes */
     GLuint dofblur; GLint dofblur_step;
     GLuint lut;
@@ -3265,6 +3286,14 @@ static int bloom_setup(int sw, int sh) {
         g_bloom.fin[1].p = bloom_program(lut ? BLOOM_FINAL_DOF_FS : BLOOM_FINAL_POLY_DOF_FS,
                                          "final + depth of field");
         printf("visual treatment: %s curves\n", lut ? "LUT (vtlut.txt)" : "polynomial");
+        int full = lut;
+#ifdef __vita__
+        FILE *fu = fopen("ux0:data/NFSU2/finfull.txt", "rb");
+        if (fu) { fclose(fu); full = 1; }
+#endif
+        g_bloom.fin_fast = full ? 0 : bloom_program(BLOOM_FINAL_FAST_FS, "final (in-game fast path)");
+        printf("final composite: %s\n", g_bloom.fin_fast ? "in-game fast path on plain frames"
+               : lut ? "full shader (LUT)" : "full shader (finfull.txt)");
     }
     if (!g_bloom.ob || !g_bloom.blur || !g_bloom.glow || !g_bloom.fin[0].p) return 0;
     g_bloom.blur_step = glGetUniformLocation(g_bloom.blur, "uStep");
@@ -3280,7 +3309,7 @@ static int bloom_setup(int sw, int sh) {
         g_bloom.fin[i].dof = glGetUniformLocation(p, "uDof");
         g_bloom.fin[i].speed = glGetUniformLocation(p, "uSpeed");
         GLint u = glGetUniformLocation(p, "uBlur");
-        if (u >= 0) glUniform1i(u, 3);   /* bloom_program left p bound */
+        if (u >= 0) { glUseProgram(p); glUniform1i(u, 3); }   /* p itself: fin_fast was linked after it */
     }
     g_bloom.speed = bloom_program_vs(SPEED_VS, SPEED_FS, "speed blur");
     g_bloom.speed_ofs = g_bloom.speed ? glGetUniformLocation(g_bloom.speed, "uOfs") : -1;
@@ -3479,7 +3508,9 @@ composite:;  /* screen = treatment(dof(scene)) + G */
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, sw, sh);
-    {   const int f = dof;
+    if (g_bloom.fin_fast && !dof && speed == 0.0f && g_vt_on && !g_vt_lift && g_bloom_on
+        && g_flash[0] == 1.0f && g_flash[1] == 1.0f && g_flash[2] == 1.0f && g_dof.lbh >= 0.5f) {
+        glUseProgram(g_bloom.fin_fast);   /* same output as fin[0] on these inputs */    } else {   const int f = dof;
         glUseProgram(g_bloom.fin[f].p);
         glUniform1f(g_bloom.fin[f].vt, g_vt_on ? 1.0f : 0.0f);
         glUniform1f(g_bloom.fin[f].bloom, g_bloom_on ? 1.0f : 0.0f);
