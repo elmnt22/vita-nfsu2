@@ -1193,6 +1193,7 @@ static void vita_trophy_setup(void) {
     printf("trophy: system ready (%s, setup 0x%08X, %u on the system)\n", comm_id, (unsigned)r, (unsigned)cnt);
 }
 
+int render_native(void);   /* src/render.c: native.txt */
 SDL_GLContext SDL_GL_CreateContext(SDL_Window *w) {
     (void)w;
     if (!g_gl_ready) {
@@ -1205,7 +1206,9 @@ SDL_GLContext SDL_GL_CreateContext(SDL_Window *w) {
         /* Small legacy pool (the engine is shader-only); keep 16 MB of RAM free.
            vglInit* does not report success: GL_TRUE only means the display
            fell back to a smaller resolution than requested. */
+        /* native.txt (3D at 960x544, render_native) needs the full display too */
         {   SceUID fd = sceIoOpen("ux0:data/NFSU2/display960.txt", SCE_O_RDONLY, 0);
+            if (fd < 0) fd = sceIoOpen("ux0:data/NFSU2/native.txt", SCE_O_RDONLY, 0);
             if (fd >= 0) sceIoClose(fd);
             else { g_disp_w = 720; g_disp_h = 408; } }
         /* leave the big-block pool (less what is already taken) to the kernel */
@@ -1221,7 +1224,7 @@ SDL_GLContext SDL_GL_CreateContext(SDL_Window *w) {
         if (vglInitExtended(0x100000, g_disp_w, g_disp_h, 16 * 1024 * 1024 + (int)bigleft, SCE_GXM_MULTISAMPLE_NONE))
             printf("vitaGL: display fell back from %dx%d\n", g_disp_w, g_disp_h);
         printf("display: %dx%d framebuffer%s\n", g_disp_w, g_disp_h,
-               g_disp_w < VITA_W ? " (hardware upscaled, no blit pass)" : " (3D blitted up from 720x408)");
+               g_disp_w < VITA_W ? " (hardware upscaled, no blit pass)" : render_native() ? " (3D native)" : " (3D blitted up from 720x408)");
         /* No vblank wait: at 10-20 fps a missed refresh costs a whole extra
            16.7 ms, which measured frames were paying (83/100/117 ms steps). */
         vglWaitVblankStart(GL_FALSE);

@@ -299,6 +299,8 @@ void upload_world_batches_set_normals(WorldBatchUpload *job, float *const *norma
    full framebuffer before the HUD, which stays native resolution. The GPU is
    fill-rate bound, so pixels saved are frame time saved. */
 int  render_scene_begin(int screen_w, int screen_h, float scale);   /* 1 = scaled */
+int  render_native(void);                 /* native.txt: 3D at 960x544 */
+float render_scene_scale(int screen_w);  /* 720 / W, or 1 when native */
 void render_scene_end(const RProg *rp, GpuMesh *quad, int screen_w, int screen_h,
                       float fog_density);
 /* 1 while the 3D frame renders into the scene texture: its framebuffer,

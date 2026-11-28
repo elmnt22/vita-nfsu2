@@ -27056,7 +27056,7 @@ int main(int argc, char **argv) {
 
         glViewport(0, 0, W, H);
 #ifdef __vita__
-        render_scene_begin(W, H, 720.0f / (float)W);   /* 3D at 720x408 (no-op when the display already is) */
+        render_scene_begin(W, H, render_scene_scale(W));   /* 3D at 720x408 (no-op when the display already is) */
 #endif
         /* the sky is cleared to the fog colour: distant geometry dissolves
            into exactly what the horizon shows */
@@ -27465,7 +27465,7 @@ int main(int argc, char **argv) {
                     if (!refl_logged++) printf("road reflection: first frame, %d world draws\n", rdraws);
                 }
                 pf_refl_end(W, H);
-                render_scene_begin(W, H, 720.0f / (float)W);
+                render_scene_begin(W, H, render_scene_scale(W));
             }
             /* The garage floor reflection (view 4): 0x5cab15's reflection view with
                g_RoadReflectionEnable > 1 renders the FE's HandleRender(view, 1) (room_draw_mirror)
@@ -27552,7 +27552,7 @@ int main(int argc, char **argv) {
                         if (!rr_logged++) printf("garage floor reflection: first frame\n");
                     }
                     pf_refl_end(W, H);
-                    render_scene_begin(W, H, 720.0f / (float)W);
+                    render_scene_begin(W, H, render_scene_scale(W));
 #ifdef OPENUG2_SIM_PRE_H
                     if (rr_cost) {
                         glFinish();
@@ -27713,7 +27713,7 @@ int main(int argc, char **argv) {
                     if (rvm_log++ % 600 == 0) printf("rear-view mirror: %d world draws, %d cars\n", mdraws, mcars);
                 }
                 render_rvm_end(W, H);
-                render_scene_begin(W, H, 720.0f / (float)W);
+                render_scene_begin(W, H, render_scene_scale(W));
 #ifdef OPENUG2_SIM_PRE_H
                 if (rvm_cost) {
                     glFinish();
@@ -27769,7 +27769,7 @@ int main(int argc, char **argv) {
                         if (cull) glEnable(GL_CULL_FACE);
                         vita_use_lite(0);
                         pf_env_end(W, H);
-                        render_scene_begin(W, H, 720.0f / (float)W);
+                        render_scene_begin(W, H, render_scene_scale(W));
                         goto env_done;
                     }
                     if (nsky && face != 5) {
@@ -27871,7 +27871,7 @@ int main(int argc, char **argv) {
                         printf("car environment face %d: %d world draws\n", face, edraws); }
                 }
                 pf_env_end(W, H);
-                render_scene_begin(W, H, 720.0f / (float)W);
+                render_scene_begin(W, H, render_scene_scale(W));
             }
             env_done:
             WT_MARK(9);

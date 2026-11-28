@@ -44,8 +44,10 @@
 
 void write_png(const char *path, int w, int h, const unsigned char *rgb);   /* render.c */
 
-#define SIM_W 720
-#define SIM_H 408
+/* 720x408 like the Vita default; OPENUG2_NATIVE = 960x544 (render_native) */
+static int sim_native(void) { static int n = -1; if (n < 0) n = getenv("OPENUG2_NATIVE") != NULL; return n; }
+#define SIM_W (sim_native() ? 960 : 720)
+#define SIM_H (sim_native() ? 544 : 408)
 
 /* ---- folders ------------------------------------------------------------- */
 static char g_root[MAX_PATH];

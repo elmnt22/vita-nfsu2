@@ -3,6 +3,7 @@
  * (nfsu2.h) is untouched ground truth. */
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include <math.h>
 #include <limits.h>
 #include <assert.h>
@@ -3270,7 +3271,17 @@ static int bloom_dof_targets(void) {
 }
 static int bloom_setup(int sw, int sh) {
     g_bloom.state = -1;
-    g_bloom.w = sw / 2; g_bloom.h = sh / 2;
+    /* The bloom, speed blur and depth of field run at a fixed 360x204 (half
+       of the old 720x408 3D) whatever the scene size, as the GameCube runs
+       them at a fixed 320x240 / 160x120 (0x801e10d4, 0x801d830c): at native
+       960x544 half size would cost ~3 ms more for the same glow.
+       ux0:data/NFSU2/bloomfull.txt keeps them at half the scene, for A/B. */
+    int full = 0;
+    {   FILE *fb = fopen("ux0:data/NFSU2/bloomfull.txt", "rb");
+        if (fb) { fclose(fb); full = 1; } }
+    if (getenv("OPENUG2_BLOOMFULL")) full = 1;   /* the sim */
+    if (full || sw / 2 < 360) { g_bloom.w = sw / 2; g_bloom.h = sh / 2; }
+    else { g_bloom.w = 360; g_bloom.h = 204; }
     for (int i = 0; i < 4; i++) {
         if (!bloom_target(i)) return 0;
     }
@@ -3529,6 +3540,23 @@ composite:;  /* screen = treatment(dof(scene)) + G */
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g_scene.tex);
     draw_gpumesh(quad);
     return 1;
+}
+
+/* 3D scale for a screen W wide: 720 / W (3D at 720x408), or 1 when
+   ux0:data/NFSU2/native.txt (sim: OPENUG2_NATIVE) asks for the 3D at the
+   full 960x544 (the display is then 960x544 too, sdl_vita.c). */
+static int g_native = -1;
+int render_native(void) {
+    if (g_native < 0) {
+        FILE *f = fopen("ux0:data/NFSU2/native.txt", "rb");
+        g_native = f != NULL || getenv("OPENUG2_NATIVE") != NULL;   /* env: the sim */
+        if (f) fclose(f);
+        printf("3D resolution: %s\n", g_native ? "native 960x544 (native.txt)" : "720x408");
+    }
+    return g_native;
+}
+float render_scene_scale(int screen_w) {
+    return render_native() ? 1.0f : 720.0f / (float)screen_w;
 }
 
 int render_scene_begin(int screen_w, int screen_h, float scale) {
