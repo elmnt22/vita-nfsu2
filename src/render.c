@@ -236,8 +236,8 @@ static const char *FS_CAR_HEAD =
     "  uv=uv*(0.5*62.0/64.0)+0.5;\n"
     "  return vec2((fcol+uv.x)*(1.0/3.0),(frow+uv.y)*0.5); }\n"
     "void main(){\n"
-    "  float fd=vDepth*uFogDensity; float fog=clamp(1.0-fd+uFogK,uFogFloor,1.0);\n"
-    "  vec4 t=texture2D(uTex,vUV);\n";
+    "  float fd=vDepth*uFogDensity; float fog=clamp(1.0-fd+uFogK,uFogFloor,1.0);\n";
+static const char *FS_CAR_FETCH = "  vec4 t=texture2D(uTex,vUV);\n";
 static const char *FS_CAR_TAIL =
     "  vec4 tex=uUseTex>0.5?(uDecal>0.5?vec4(mix(uColor,t.rgb,t.a),1.0):t):vec4(uColor,1.0);\n"
     "  if(uVColor>1.5) tex.rgb*=vColor.rgb;\n"
@@ -249,6 +249,18 @@ static const char *FS_CAR_TAIL =
     /* a textured lamp glows where its art is bright (the bulbs), not over the whole housing */
     "  if(dot(uEmissive,uEmissive)>0.0) c+=uEmissive*(0.55+0.45*vR.w)*(uUseTex>0.5?clamp(2.0*dot(t.rgb,vec3(0.299,0.587,0.114)),0.0,1.0):1.0);\n"
     "  float a=uTextureAlpha>0.5?r1.a*uAlpha:uAlpha;\n"
+    "  gl_FragColor=vec4(mix(uFogColor,c,fog)," DOF_ALPHA("a") ");\n}\n";
+
+/* car.fx without the per-pixel selects (keys 26 / 27): the draws with no
+   decal, no rim tint, no emissive and no vertex-colour multiply (uVColor <=
+   1.5), picked in vu_select. 26 = textured, 27 = flat paint colour (no
+   texture fetch: untextured parts never read t). uTextureAlpha is 0 or 1. */
+static const char *FS_CAR_PLAIN_TAIL =
+    "  vec3 env=texture2D(uEnvTex,cubeuv(vR.xyz)).rgb;\n"
+    "  vec3 r0=clamp(2.0*env*(uCEnvMin+uCEnvRange*vS.a)+vS.rgb,0.0,1.0);\n"
+    "  vec4 r1=clamp(2.0*tex*vD,0.0,1.0);\n"
+    "  vec3 c=clamp(r1.rgb+2.0*r0*r1.a,0.0,1.0);\n"
+    "  float a=uAlpha*mix(1.0,r1.a,uTextureAlpha);\n"
     "  gl_FragColor=vec4(mix(uFogColor,c,fog)," DOF_ALPHA("a") ");\n}\n";
 
 static const char *FS =
@@ -1115,9 +1127,9 @@ static void variant_fs(int key, char *s, size_t cap) {
 static void render_main_variants(void) {
     Uint64 t0 = SDL_GetPerformanceCounter();
     int made = 0;
-    for (int key = 0; key < 26; key++) {
+    for (int key = 0; key < 28; key++) {
         static char fs[4096];
-        if (key >= 23) {   /* sky dome, world.fx fast path, wet road fast path */
+        if (key >= 23 && key <= 25) {   /* sky dome, world.fx fast path, wet road fast path */
             GLuint p = key == 23 ? program_cached(VS, FS_SKY_OPAQUE)
                      : key == 24 ? program_cached(VS_WORLD_FAST, FS_WORLD_FAST)
                                  : program_cached(VS_WORLD_REFL_FAST, FS_WORLD_REFL_FAST);
@@ -1134,8 +1146,12 @@ static void render_main_variants(void) {
             made++;
             continue;
         }
-        if (key >= 21)   /* car.fx; 22 keeps the alpha-test discard (cut-out rims) */
+        if (key == 26 || key == 27)   /* car.fx without per-pixel selects */
             snprintf(fs, sizeof fs, "%s%s%s", FS_CAR_HEAD,
+                     key == 26 ? "  vec4 t=texture2D(uTex,vUV); vec4 tex=t;\n" : "  vec4 tex=vec4(uColor,1.0);\n",
+                     FS_CAR_PLAIN_TAIL);
+        else if (key >= 21)   /* car.fx; 22 keeps the alpha-test discard (cut-out rims) */
+            snprintf(fs, sizeof fs, "%s%s%s%s", FS_CAR_HEAD, FS_CAR_FETCH,
                      key == 22 ? "  if(t.a<0.5) discard;\n" : "", FS_CAR_TAIL);
         else if (key == 18) snprintf(fs, sizeof fs, "%s", FS_WORLD_LITE_OPAQUE);
         else if (key == 19) snprintf(fs, sizeof fs, "%s", FS_WORLD_LITE_CUTOUT);
@@ -1162,7 +1178,7 @@ static void render_main_variants(void) {
         vita_add_variant(p, key, g_variant_names, (int)(sizeof g_variant_names / sizeof *g_variant_names));
         made++;
     }
-    printf("shader variants: %d of 25 built in %.0f ms\n", made,
+    printf("shader variants: %d of 28 built in %.0f ms\n", made,
            (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)SDL_GetPerformanceFrequency());
 }
 
