@@ -308,6 +308,7 @@ void vita_gx_row(FILE *f) { (void)f; }
 void vita_gx_tag(int t) { (void)t; }
 void vita_fast_clocks(void) {}
 int vita_probe_skip;
+int vita_calib_phase;   /* gfx mode 4 (Vita only) */
 float vita_audio_pct;
 int vita_lock30 = 1;
 void vita_shader_failed(unsigned type, const char *src, const char *log) {

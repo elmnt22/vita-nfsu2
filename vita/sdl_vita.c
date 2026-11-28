@@ -1408,7 +1408,7 @@ void vita_gx_start(void) {
         FILE *gm = fopen("ux0:data/NFSU2/gfxmode.txt", "r");
         int m = 0;
         if (gm) {
-            if (fscanf(gm, "%d", &m) == 1 && m > 0 && m < 4) {   /* GFX_MODES (defined below) */
+            if (fscanf(gm, "%d", &m) == 1 && m > 0 && m < 5) {   /* GFX_MODES (defined below) */
                 vita_gfx_mode = m;
                 printf("vita: gfx mode %d from gfxmode.txt\n", m);
             }
@@ -1470,9 +1470,11 @@ static void vita_probe_frame(void) {
     }
     /* phase 2j = baseline, 2j+1 = skip pass j+1 */
     int k = (phase & 1) ? (int)(phase / 2) + 1 : 0;
-    if (frame == PROBE_SETTLE) mark = gx_busy_us;   /* whole frame: one GPU scene since the 720x408 display */
+    /* non-display scenes only: the display scene also counts the wait for the
+       flip, which hides savings of passes that also save CPU time (review M1) */
+    if (frame == PROBE_SETTLE) mark = gx_busy_s[0];
     if (++frame == PROBE_PHASE) {
-        double ms = (gx_busy_us - mark) / 1000.0 / (PROBE_PHASE - PROBE_SETTLE);
+        double ms = (gx_busy_s[0] - mark) / 1000.0 / (PROBE_PHASE - PROBE_SETTLE);
         if (k == 0) {
             /* this baseline pairs with the skip before it and the one after */
             if (phase > 0) { g_probe_base_ms[phase / 2] += ms; g_probe_base_n[phase / 2]++; }
@@ -1501,11 +1503,45 @@ static void vita_probe_frame(void) {
     vita_probe_skip = k;
 }
 
+/* ---- GPU calibration (gfx mode 4, review M2) -------------------------------
+   Phases of PROBE_PHASE frames: 0 baseline, 1 + 8 empty 64x64 scenes, 2 + one
+   scene with 2 full-screen composite passes (render.c bloom_composite_). From
+   the non-display GPU time: fixed cost per scene, and the fill cost of one
+   full-screen pass (minus that scene's fixed cost). Car and pass costs come
+   from the GPU probe (mode 1), now also on non-display time. */
+int vita_calib_phase;
+static void vita_calib_frame(void) {
+    static unsigned phase, frame, cycles; static uint32_t mark;
+    static double ms_sum[3]; static unsigned ms_n[3];
+    if (vita_gfx_mode != 4 || !gx_on) {
+        vita_calib_phase = 0; phase = frame = cycles = 0;
+        memset(ms_sum, 0, sizeof ms_sum); memset(ms_n, 0, sizeof ms_n);
+        return;
+    }
+    if (frame == PROBE_SETTLE) mark = gx_busy_s[0];
+    if (++frame == PROBE_PHASE) {
+        ms_sum[phase] += (gx_busy_s[0] - mark) / 1000.0 / (PROBE_PHASE - PROBE_SETTLE); ms_n[phase]++;
+        frame = 0;
+        /* order 0 1 0 2: each extra phase sits next to a baseline */
+        static const int order[4] = { 0, 1, 0, 2 }; static unsigned step;
+        step = (step + 1) & 3; phase = (unsigned)order[step];
+        if (step == 0 && ++cycles % 4 == 0 && ms_n[0] && ms_n[1] && ms_n[2]) {
+            double b = ms_sum[0] / ms_n[0], sc = (ms_sum[1] / ms_n[1] - b) / 8.0;
+            double full = (ms_sum[2] / ms_n[2] - b - sc) / 2.0;
+            int w = 0, h = 0; SDL_GetWindowSize(NULL, &w, &h);
+            printf("gpu calib (%u cycles, non-display gpu ms/frame): base %.2f | per scene %.3f ms |"
+                   " full-screen composite pass %.3f ms at %dx%d (%.2f ns/px)\n", cycles, b, sc, full,
+                   w, h, w * h ? full * 1e6 / (w * h) : 0.0);
+        }
+    }
+    vita_calib_phase = (int)phase;
+}
+
 /* perf.csv columns, one row per frame (see pf_open in main.c). */
 const char *vita_gx_header(void) {
     return ",gx_busy,gx_idle,gx_scenes,gx_latency,w_endscene,w_beginscene,w_queue,"
            "w_notifywait,w_finish,w_swap_other,gx_3d,gx_display,gfx_mode,"
-           "gx_main,gx_post,gx_dof,w_end_main,w_end_post,w_end_dof,dof";
+           "gx_main,gx_post,gx_dof,w_end_main,w_end_post,w_end_dof,dof,gx_work";
 }
 void vita_gx_row(FILE *f) {
     static GxSnap snap;
@@ -1513,13 +1549,20 @@ void vita_gx_row(FILE *f) {
     gx_delta(&snap, &busy, &idle, &lat, &n, w, sp);
     static GxTagSnap ts; double tb[GXT_N], te[GXT_N]; unsigned tn[GXT_N];
     gx_tag_delta(&ts, tb, te, tn);
-    if (!gx_on) { fprintf(f, ",,,,,,,,,,,,%d,,,,,,,", vita_gfx_mode); return; }
+    if (!gx_on) { fprintf(f, ",,,,,,,,,,,,%d,,,,,,,,", vita_gfx_mode); return; }
     fprintf(f, ",%.3f,%.3f,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d", busy, idle, n, lat,
             w[GXW_END], w[GXW_BEGIN], w[GXW_QUEUE], w[GXW_NOTIFY], w[GXW_FINISH], w[GXW_SWAP],
             sp[0], sp[1], vita_gfx_mode);
     /* dof: DOF passes were submitted since the last row (their scenes, not yet all done) */
     static unsigned dof_sub; unsigned ds = gx_dof_submitted; int dof = ds != dof_sub; dof_sub = ds;
-    fprintf(f, ",%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d", tb[0], tb[1], tb[2], te[0], te[1], te[2], dof);
+    /* gx_work: GPU work without the flip wait = 3D + the display scene up to
+       its floor (lowest of the last 64 frames; review M1) */
+    static double dring[64]; static unsigned dn;
+    dring[dn++ & 63] = sp[1];
+    double floor_ms = sp[1];
+    for (unsigned i = 0; i < (dn < 64 ? dn : 64); i++) if (dring[i] < floor_ms) floor_ms = dring[i];
+    fprintf(f, ",%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%.3f", tb[0], tb[1], tb[2], te[0], te[1], te[2], dof,
+            sp[0] + floor_ms);
 }
 
 #define GX_TIMED(slot, call) \
@@ -1585,6 +1628,7 @@ void SDL_GL_SwapWindow(SDL_Window *w) {
     if (!g_mode_t0) g_mode_t0 = sceKernelGetProcessTimeWide();
     g_mode_frames++;
     vita_probe_frame();
+    vita_calib_frame();
     static unsigned lap_frames;
     if (++lap_frames == 60) { lap_report(lap_frames); lap_frames = 0; }
     static unsigned frames;
@@ -1628,11 +1672,12 @@ static SDL_Event evq[EVQ];
 static int evq_head, evq_tail;
 static Uint8 g_keys[SDL_NUM_SCANCODES];
 static uint64_t g_prev_buttons;
-#define GFX_MODES 4
+#define GFX_MODES 5
 static const char *const g_mode_name[GFX_MODES] = {
     "normal", "GPU probe (passes switched off in turn, flickers)",
     "old world cutout shader (A/B against normal)",
-    "show the road reflection target (top left)" };
+    "show the road reflection target (top left)",
+    "GPU calibration (empty scenes / full-screen passes, see log)" };
 static float g_steer;
 /* 0: the original's pad layout, 1: R gas / L brake (options_ctl_preset).
    The garage CONTROLS row applies it as a preset to the controller setup's

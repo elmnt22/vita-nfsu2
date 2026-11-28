@@ -3248,7 +3248,20 @@ static GLuint bloom_program(const char *fs, const char *name) { return bloom_pro
 static GLuint bloom_program_vs(const char *vs, const char *fs, const char *name) {
     GLuint p = glCreateProgram();
     glAttachShader(p, compile(GL_VERTEX_SHADER, vs));
+#if defined(__vita__) && !defined(OPENUG2_SIM_PRE_H)
+    /* ux0:data/NFSU2/posthalf.txt: post fragment maths at half precision
+       (vitaGL's translator ignores mediump; everything is fp32 otherwise).
+       Off by default until a HW A/B shows the cost and the look. */
+    static int half = -1;
+    if (half < 0) { FILE *f = fopen("ux0:data/NFSU2/posthalf.txt", "rb"); half = f != NULL; if (f) fclose(f);
+                    printf("post shaders: %s precision\n", half ? "half (posthalf.txt)" : "full"); }
+    extern void vglUseLowPrecision(GLboolean val);
+    if (half) vglUseLowPrecision(GL_TRUE);
     glAttachShader(p, compile(GL_FRAGMENT_SHADER, fs));
+    if (half) vglUseLowPrecision(GL_FALSE);
+#else
+    glAttachShader(p, compile(GL_FRAGMENT_SHADER, fs));
+#endif
     glBindAttribLocation(p, 0, "aPos");
     glBindAttribLocation(p, 1, "aUV");
     glLinkProgram(p);
@@ -3567,6 +3580,38 @@ composite:;  /* screen = treatment(dof(scene)) + G */
         bloom_pass(A, g_bloom.speed, g_bloom.tex[B], quad);
         speed = (float)(int)(fminf(g_speed.k, 1.0f) * 255.0f) / 255.0f;
     }
+#ifdef __vita__
+    {   /* gfx mode 4 (sdl_vita.c, A/B calibration): phase 1 adds 8 empty 64x64
+           scenes, phase 2 one extra scene with 2 full-screen composite passes */
+        extern int vita_calib_phase;
+        static GLuint cfbo[3], ctex[3]; static int cw, ch;
+        if (vita_calib_phase && (!cfbo[0] || cw != sw || ch != sh)) {
+            if (cfbo[0]) { glDeleteFramebuffers(3, cfbo); glDeleteTextures(3, ctex); }
+            glGenFramebuffers(3, cfbo); glGenTextures(3, ctex);
+            for (int i = 0; i < 3; i++) {
+                glBindTexture(GL_TEXTURE_2D, ctex[i]);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, i < 2 ? 64 : sw, i < 2 ? 64 : sh, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+                glBindFramebuffer(GL_FRAMEBUFFER, cfbo[i]);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ctex[i], 0);
+            }
+            cw = sw; ch = sh;
+        }
+        if (vita_calib_phase == 1) {
+            glDisable(GL_DEPTH_TEST);
+            for (int i = 0; i < 8; i++) {
+                glBindFramebuffer(GL_FRAMEBUFFER, cfbo[i & 1]); glViewport(0, 0, 64, 64);
+                glClear(GL_COLOR_BUFFER_BIT);
+            }
+        } else if (vita_calib_phase == 2) {
+            glBindFramebuffer(GL_FRAMEBUFFER, cfbo[2]); glViewport(0, 0, sw, sh);
+            glUseProgram(g_bloom.fin_fast ? g_bloom.fin_fast : g_bloom.fin[0].p);
+            glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, g_bloom.tex[next]);
+            glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, g_bloom.lut);
+            glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g_scene.tex);
+            draw_gpumesh(quad); draw_gpumesh(quad);
+        }
+    }
+#endif
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, sw, sh);
     if (g_bloom.fin_fast && !dof && speed == 0.0f && g_vt_on && !g_vt_lift && g_bloom_on
