@@ -37,7 +37,7 @@ extern int vita_gfx_mode;
    values that select the shader's paths (vu_select). */
 #define VU_NAMES 64
 #define VU_VARIANTS 28
-#define VU_KEYS 25
+#define VU_KEYS 26
 typedef struct { GLuint prog; GLint to[VU_NAMES]; unsigned synced[VU_NAMES]; } VuVar;
 static GLuint vu_main;
 static GLint vu_from[VU_NAMES];
@@ -179,7 +179,9 @@ void vu_select(void) {
         else if (v == 1 && vu_selv(VS_UNLIT) <= 0.5f && vu_selv(VS_EMTEX) <= 0.5f) {
             if (vu_selv(VS_ALPHATEST) <= 0.5f) {
                 float vc = vu_selv(VS_VCOLOR);
-                if (vu_reflect && vu_key_var[20] > 0) v = vu_key_var[20];   /* wet road */
+                if (vu_reflect && !vu_nofast && vu_key_var[25] > 0 && vu_selv(VS_USETEX) > 0.5f)
+                    v = vu_key_var[25];   /* wet road, fast path */
+                else if (vu_reflect && vu_key_var[20] > 0) v = vu_key_var[20];   /* wet road */
                 else if (!vu_nofast && vu_key_var[24] > 0 && vu_selv(VS_USETEX) > 0.5f
                          && vc > 0.001f && vc <= 1.5f)
                     v = vu_key_var[24];   /* world.fx: sat(2*tex*vcol) */

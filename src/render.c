@@ -1000,6 +1000,32 @@ static const char *FS_WORLD_FAST =
     "  gl_FragColor=vec4(mix(uFogColor,lit,vFog.x),mix(uAlpha*mix(1.0,t.a,uTextureAlpha),vFog.y,uDofW));\n"
     "}\n";
 
+/* Wet road fast path (variant key 25): key 20's worldreflect maths for the
+   textured case every wet road draw takes (uUseTex 1), laid out like key 24:
+   fog per vertex, no uniform selects, uTextureAlpha (0 or 1) as a mix. Key 20
+   always lights with 2 * vertex colour, so only uUseTex picks it. */
+static const char *VS_WORLD_REFL_FAST =
+    GLSL_VS_HEADER
+    "attribute vec3 aPos; attribute vec2 aUV; attribute vec4 aColor;\n"
+    "uniform mat4 uMVP; uniform float uFogDensity, uFogK, uFogFloor;\n"
+    "varying vec2 vUV; varying vec4 vCol; varying vec2 vFog; varying vec3 vRefl;\n"
+    "void main(){ vUV=aUV; vCol=vec4(aColor.rgb*2.0,aColor.a);\n"
+    "  gl_Position=uMVP*vec4(aPos,1.0);\n"
+    "  vFog=vec2(clamp(1.0-gl_Position.w*uFogDensity+uFogK,uFogFloor,1.0),\n"
+    "            clamp(gl_Position.w*0.0009765625,0.0,1.0));\n"
+    "  vRefl=vec3(gl_Position.x+gl_Position.w, gl_Position.y+gl_Position.w, 2.0*gl_Position.w); }\n";
+static const char *FS_WORLD_REFL_FAST =
+    GLSL_HEADER
+    "varying vec2 vUV; varying vec4 vCol; varying vec2 vFog; varying vec3 vRefl;\n"
+    "uniform sampler2D uTex; uniform sampler2D uReflTex;\n"
+    "uniform float uAlpha, uTextureAlpha, uDofW;\n"
+    "uniform vec3 uFogColor;\n"
+    "void main(){\n"
+    "  vec4 t=texture2D(uTex,vUV);\n"
+    "  vec3 lit=clamp(t.rgb*vCol.rgb+texture2DProj(uReflTex,vRefl).rgb*(t.a*vCol.a),0.0,1.0);\n"
+    "  gl_FragColor=vec4(mix(uFogColor,lit,vFog.x),mix(uAlpha*mix(1.0,t.a,uTextureAlpha),vFog.y,uDofW));\n"
+    "}\n";
+
 /* Specialised variants of the main fragment program (PS Vita). The main FS
    steers every path (paint, glass, lamps, sprites, HUD) with uniforms, and
    the GXM compiler pays for all of it per pixel: the player car alone cost
@@ -1089,13 +1115,21 @@ static void variant_fs(int key, char *s, size_t cap) {
 static void render_main_variants(void) {
     Uint64 t0 = SDL_GetPerformanceCounter();
     int made = 0;
-    for (int key = 0; key < 25; key++) {
+    for (int key = 0; key < 26; key++) {
         static char fs[4096];
-        if (key == 23 || key == 24) {   /* sky dome, world.fx fast path */
+        if (key >= 23) {   /* sky dome, world.fx fast path, wet road fast path */
             GLuint p = key == 23 ? program_cached(VS, FS_SKY_OPAQUE)
-                                 : program_cached(VS_WORLD_FAST, FS_WORLD_FAST);
+                     : key == 24 ? program_cached(VS_WORLD_FAST, FS_WORLD_FAST)
+                                 : program_cached(VS_WORLD_REFL_FAST, FS_WORLD_REFL_FAST);
             GLint ok = 0; glGetProgramiv(p, GL_LINK_STATUS, &ok);
             if (!ok) { printf("shader variant %d: link failed, stays on the main program\n", key); continue; }
+            if (key == 25) {   /* the reflection's own sampler unit, set once */
+                GLint cur = 0; glGetIntegerv(GL_CURRENT_PROGRAM, &cur);
+                glUseProgram(p);
+                glUniform1i(glGetUniformLocation(p, "uReflTex"), RENDER_REFL_UNIT);
+                glUniform1i(glGetUniformLocation(p, "uTex"), 0);
+                glUseProgram((GLuint)cur);
+            }
             vita_add_variant(p, key, g_variant_names, (int)(sizeof g_variant_names / sizeof *g_variant_names));
             made++;
             continue;
