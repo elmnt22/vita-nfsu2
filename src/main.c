@@ -1939,6 +1939,11 @@ static int capture_frame_png(const char *path, int width, int height) {
         return 0;
     }
     glReadPixels(0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, pixels);
+#ifdef __vita__
+    /* the Vita's read comes back blue-first: hwshot PNGs had red and blue
+       swapped (orange streetlights blue, blue sky brown) */
+    for (size_t i = 0; i + 2 < bytes; i += 3) { unsigned char t = pixels[i]; pixels[i] = pixels[i + 2]; pixels[i + 2] = t; }
+#endif
     for (int y = 0; y < height; y++)
         memcpy(flipped + (size_t)y * (size_t)width * 3,
                pixels + (size_t)(height - 1 - y) * (size_t)width * 3,
