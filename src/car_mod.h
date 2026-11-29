@@ -93,7 +93,7 @@ static const N2ModLibCache *n2_mod_lib_options(const char *root,int lib) {
     if(c->tried)return c->opt?c:NULL;
     c->tried=1;
     char path[1024];long bytes=0;
-    snprintf(path,sizeof path,"%s/CARS/%s/GEOMETRY.BIN",root,n2_mod_libraries[lib]);
+    n2_car_path(path, sizeof path, root, n2_mod_libraries[lib], "GEOMETRY.BIN");
     unsigned char *d=n2_read_file(path,&bytes);
     N2PartMenu *m=d?(N2PartMenu *)calloc(N2_PART_COUNT,sizeof *m):NULL;
     if(m) {
@@ -157,7 +157,7 @@ static int n2_mod_attach(const char *root,const unsigned char *data,long len,
     }
     if(!ns)return 0;
     char path[1024];long bytes=0;
-    snprintf(path,sizeof path,"%s/CARS/%s/GEOMETRY.BIN",root,n2_mod_libraries[lib]);
+    n2_car_path(path, sizeof path, root, n2_mod_libraries[lib], "GEOMETRY.BIN");
     unsigned char *d=n2_read_file(path,&bytes);if(!d)return 0;
     N2CarConfig cfg={.hood_style=style};cfg.parts[N2_PART_EXHAUST]=101+style;
     N2Scene part={0};n2_walk_car(d,0,bytes,&part,NULL,0,&cfg,0);

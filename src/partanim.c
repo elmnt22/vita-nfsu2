@@ -108,7 +108,11 @@ static void take_bank(PartAnims *pa, const unsigned char *E, unsigned n) {
 
 PartAnims *partanim_load(const char *dataroot, const char *car) {
     char path[512];
-    snprintf(path, sizeof path, "%s/CARS/%s/PARTS_ANIMATIONS.bin", dataroot, car);
+    /* add-on cars (World Expansion: Cars) live in their cache folder (nfsu2.h n2_car_path) */
+    extern __attribute__((weak)) const char *(*n2_car_dir)(const char *car);
+    const char *dir = n2_car_dir ? n2_car_dir(car) : NULL;
+    if (dir) snprintf(path, sizeof path, "%s/PARTS_ANIMATIONS.bin", dir);
+    else snprintf(path, sizeof path, "%s/CARS/%s/PARTS_ANIMATIONS.bin", dataroot, car);
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END); long len = ftell(f); fseek(f, 0, SEEK_SET);

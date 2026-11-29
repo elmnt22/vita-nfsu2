@@ -597,7 +597,7 @@ typedef struct { uint32_t hash; GLuint tex; int hide, geom; float x, y, w, h, al
 
 #define QR_NTYPE 11
 #define QR_MAX_TRACKS 64
-#define QR_MAX_CARS 64   /* the stock cars + 20 tuned slots (F2.4) */
+#define QR_MAX_CARS 160   /* the stock cars + 20 tuned slots (F2.4) + World Expansion: Cars */
 
 typedef struct {               /* one horizontal icon scroller */
     const ShopEntry *e; int n, sel;

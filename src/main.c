@@ -62,6 +62,7 @@
 #include "beyond.h"
 #include "canyon.h"
 #include "xpcity.h"
+#include "addcar.h"
 static int n2_find_record(const unsigned char *g, long len, const char *name, unsigned char *out);
 #include "ai.h"
 #include "audio.h"
@@ -2926,9 +2927,9 @@ static int g_car_async_idx = -1;   /* the car select's scroll target: its switch
 static int car_prefetch_thread(void *u) {
     (void)u;
     char p[1024];
-    snprintf(p, sizeof p, "%s/CARS/%s/GEOMETRY.BIN", g_cpf.root, g_cpf.name);
+    n2_car_path(p, sizeof p, g_cpf.root, g_cpf.name, "GEOMETRY.BIN");
     g_cpf.geo = n2_read_file(p, &g_cpf.geolen);
-    snprintf(p, sizeof p, "%s/CARS/%s/TEXTURES.BIN", g_cpf.root, g_cpf.name);
+    n2_car_path(p, sizeof p, g_cpf.root, g_cpf.name, "TEXTURES.BIN");
     g_cpf.tex = n2_read_file(p, &g_cpf.texlen);
     SDL_AtomicSet(&g_cpf.done, 1);
     return 0;
@@ -3018,9 +3019,9 @@ static int prepare_car_switch_(CarSwitchCandidate *candidate,
     for (int n = 0; n < 16 && glGetError() != GL_NO_ERROR; n++) {}
     char path[1024];
     if (!car_prefetch_take(name, &candidate->data, &candidate->len, &candidate->texdata, &candidate->texlen)) {
-        snprintf(path, sizeof path, "%s/CARS/%s/GEOMETRY.BIN", dataroot, name);
+        n2_car_path(path, sizeof path, dataroot, name, "GEOMETRY.BIN");
         candidate->data = n2_read_file(path, &candidate->len);
-        snprintf(path, sizeof path, "%s/CARS/%s/TEXTURES.BIN", dataroot, name);
+        n2_car_path(path, sizeof path, dataroot, name, "TEXTURES.BIN");
         candidate->texdata = n2_read_file(path, &candidate->texlen);
     }
     candidate->nkeys = candidate->texdata
@@ -3730,8 +3731,8 @@ static void car_info_walk(const unsigned char *d, long beg, long end,
 }
 static int dump_car_info(const char *dataroot, const char *car) {
     char gp[1024], tp[1024];
-    snprintf(gp, sizeof gp, "%s/CARS/%s/GEOMETRY.BIN", dataroot, car);
-    snprintf(tp, sizeof tp, "%s/CARS/%s/TEXTURES.BIN", dataroot, car);
+    n2_car_path(gp, sizeof gp, dataroot, car, "GEOMETRY.BIN");
+    n2_car_path(tp, sizeof tp, dataroot, car, "TEXTURES.BIN");
     long gn = 0; unsigned char *g = n2_read_file(gp, &gn);
     if (!g) { fprintf(stderr, "--carinfo: cannot read %s\n", gp); return 1; }
     long cat[24] = {0}, nobj = 0;
@@ -4760,7 +4761,7 @@ static void car_skin_update(const char *dataroot, const char *car, const N2CarCo
     snprintf(g_skin_sig, sizeof g_skin_sig, "%s", sig);
     g_skin_diag = 1; g_skin_diag_n = g_skin_diag_hit = 0;
     skin_keys_add(car, NULL, 0, 0);
-    char path[1024]; snprintf(path, sizeof path, "%s/CARS/%s/VINYLS.BIN", dataroot, car);
+    char path[1024]; n2_car_path(path, sizeof path, dataroot, car, "VINYLS.BIN");
     uint32_t t0 = SDL_GetTicks();
     int w = 0, h = 0;
 #ifdef __vita__
@@ -5042,7 +5043,7 @@ static void garage_tune_put(const char *car, const uint8_t tune[TUNE_NSET][TUNE_
 static void n2_take_hull(const char *dataroot, const char *car, int wide)
 {
     char path[1024];
-    snprintf(path, sizeof path, "%s/CARS/%s/GEOMETRY.BIN", dataroot, car);
+    n2_car_path(path, sizeof path, dataroot, car, "GEOMETRY.BIN");
     carcoll_free(g_cc);
     g_cc = carcoll_load_kit(path, car, wide);    /* a wide body kit: <car>_W0n_CV */
 }
@@ -5966,7 +5967,7 @@ static void rt_opp_look(int k, const char *dataroot, const CarSwitchCandidate *v
         static const signed char acc_cat[7] = { 7, 1, 6, 8, -1, 2, 3 };
         const StockPaint *acc[7]; int nacc = 0;
         for (int a = 0; a < 7; a++) { acc[a] = acc_cat[a] >= 0 ? paint_part(cfg->paint[acc_cat[a]]) : NULL; nacc += acc[a] != NULL; }
-        char path[1024]; snprintf(path, sizeof path, "%s/CARS/%s/VINYLS.BIN", dataroot, car);
+        char path[1024]; n2_car_path(path, sizeof path, dataroot, car, "VINYLS.BIN");
 #ifdef __vita__
         const int size = 256;
 #else
@@ -7072,7 +7073,7 @@ static void rt_traffic_start(const float ppos[3], float pheading, int tdiff)
         n2sim_ground_exact(c->s, g_wcoll != NULL);
         n2sim_set_streetx(c->s, g_rt.rtype == AIRACE_STREETX);   /* the flags are global */
         char path[1024];
-        snprintf(path, sizeof path, "%s/CARS/%s/GEOMETRY.BIN", g_rt.dataroot, tn);
+        n2_car_path(path, sizeof path, g_rt.dataroot, tn, "GEOMETRY.BIN");
         c->cc = v >= 0 && g_rt.tvcc[v] ? carcoll_clone(g_rt.tvcc[v]) : carcoll_load(path, tn);
         const CarSwitchCandidate *cv = v >= 0 && g_rt.tvis[v].gpu ? &g_rt.tvis[v] : NULL;
         c->half_len = cv ? 0.5f * (cv->bb[3] - cv->bb[0]) : 2.2f;
@@ -7684,7 +7685,7 @@ static int rt_spawn(const N2Scene *scene)
             n2sim_set_drag(c->s, 1, o->klass, 1.0f, CLUTCH[RT_DIFFICULTY], rnd);
         }
         char path[1024];
-        snprintf(path, sizeof path, "%s/CARS/%s/GEOMETRY.BIN", g_rt.dataroot, o->car);
+        n2_car_path(path, sizeof path, g_rt.dataroot, o->car, "GEOMETRY.BIN");
         RT_CRUMB("spawn: opponent %d collision", k);
         ls_pump();
         c->cc = g_rt.vcc[k] ? carcoll_clone(g_rt.vcc[k]) : carcoll_load(path, o->car);
@@ -13962,7 +13963,8 @@ static const char *const k_player_cars[] = {
 #define N_PLAYER_CARS ((int)(sizeof k_player_cars / sizeof *k_player_cars))
 static int player_car_index(const char *folder) {
     for (int i = 0; i < N_PLAYER_CARS; i++) if (!strcmp(folder, k_player_cars[i])) return i;
-    return -1;
+    int a = addcar_index(folder);   /* World Expansion: Cars, after the retail ones */
+    return a >= 0 ? N_PLAYER_CARS + a : -1;
 }
 /* Stock turbo: where the car's GLOBALB record has a non-zero stock turbo
    curve (n2_global_car_turbo -- the same test the game uses to show its
@@ -13979,7 +13981,7 @@ static void car_stock_turbo_init(const unsigned char *g, long glen) {
 }
 static int car_stock_turbo(const char *folder) {
     int i = player_car_index(folder);
-    return i >= 0 && g_stock_turbo[i];
+    return i >= 0 && i < N_PLAYER_CARS && g_stock_turbo[i];
 }
 /* The turbo as fitted: the same max-above-zero test (0x457b00) on the car's
    tuned record, whose +0x224 curve the turbo package (perfparts cat 4) moves
@@ -14977,7 +14979,7 @@ static void clear_car_vinyl(void) {
 /* Enumerate once per car on demand, using the same names as --vinyl list. */
 static void load_vinyl_catalog(const char *root,const char *car) {
     if(g_dbg.vinyl_catalog_ready)return;
-    char path[1024];snprintf(path,sizeof path,"%s/CARS/%s/VINYLS.BIN",root,car);
+    char path[1024];n2_car_path(path, sizeof path, root, car, "VINYLS.BIN");
     g_vinyl_data=n2_read_file(path,&g_vinyl_len);
     int raw=g_vinyl_data?n2_car_tex_keys(g_vinyl_data,g_vinyl_len,g_vinyl_keys,4096):0;
     g_dbg.vinyl_names=g_vinyl_names;g_dbg.vinyl_count=0;
@@ -15209,8 +15211,8 @@ static int fe_key(SDL_Keycode k) {
    (GLOBALB 0x34600; 6 PEUGOT106 and 7 CORSA are not in the US game,
    0x5022c0) that are in CARS/, with their make (+0xc0) and the stock car's
    slider values; "My Cars" = a garage-saved configuration. */
-static ShopCar g_fe_stock[40]; static int g_fe_nstock;
-static ShopCar g_fe_cars[40 + GARAGE_NSLOT]; static int g_fe_ncars;
+static ShopCar g_fe_stock[128]; static int g_fe_nstock;   /* 128: World Expansion: Cars */
+static ShopCar g_fe_cars[128 + GARAGE_NSLOT]; static int g_fe_ncars;
 /* the shop's id of the current car: "<folder>" stock, "<folder>#<slot>" tuned */
 static const char *fe_car_id(const char *carname) {
     static char id[48];
@@ -15219,8 +15221,9 @@ static const char *fe_car_id(const char *carname) {
 }
 static void fe_quick_race_data(Shop *fe, const char *carname, char (*carlist)[64], int ncars) {
     if (!g_fe_nstock)
-        for (int t = 0; t < airace_ntypes() && t <= 30 && g_fe_nstock < 40; t++) {
+        for (int t = 0; t < airace_ntypes() && g_fe_nstock < 128; t++) {
             if (t == 6 || t == 7) continue;
+            if (t > 30 && !addcar_is_type(t)) continue;   /* traffic; add-on cars from 46 on */
             const char *nm = airace_type_name(t);
             int have = 0;
             for (int i = 0; i < ncars; i++) if (!strcmp(carlist[i], nm)) have = 1;
@@ -16442,11 +16445,12 @@ int main(int argc, char **argv) {
         }
         else dataroot = argv[i];
     }
+    addcar_init(dataroot);   /* World Expansion: Cars, before the first GLOBALB read */
     static char boot_car[64];
     if (!car_given) {   /* the front end's car: the profile's current car (FEDatabase +0xe8) */
         garage_current_car(boot_car, sizeof boot_car, &g_gslot);
         char p[1024];
-        snprintf(p, sizeof p, "%s/CARS/%s/GEOMETRY.BIN", dataroot, boot_car);
+        n2_car_path(p, sizeof p, dataroot, boot_car, "GEOMETRY.BIN");
         FILE *bf = fopen(p, "rb");
         if (bf) fclose(bf);
         else snprintf(boot_car, sizeof boot_car, "%s", GARAGE_DEFAULT_CAR);
@@ -16598,7 +16602,7 @@ int main(int argc, char **argv) {
         long pgl=0;unsigned char *pg=load_global_car_data(dataroot,&pgl);
         printf("MILESTONE: 121  vehicle comparison on flat ROAD (identical inputs)\n");
         for (int c = 0; c < 2; c++) {
-            char gp2[1024]; snprintf(gp2, sizeof gp2, "%s/CARS/%s/GEOMETRY.BIN", dataroot, nmv[c]);
+            char gp2[1024]; n2_car_path(gp2, sizeof gp2, dataroot, nmv[c], "GEOMETRY.BIN");
             long gl2 = 0; unsigned char *gd2 = n2_read_file(gp2, &gl2);
             pv[c] = phys_vehicle_from_geometry(0,0,0,0,0,0);
             if (!gd2) { printf("  %s: cannot read %s\n", nmv[c], gp2); continue; }
@@ -16679,7 +16683,7 @@ int main(int argc, char **argv) {
         static float vol[FC_MAXCARS], wbv[FC_MAXCARS], trk[FC_MAXCARS], twd[FC_MAXCARS];
         int n = 0;
         for (int i = 0; i < nc; i++) {
-            char gp2[1024]; snprintf(gp2, sizeof gp2, "%s/CARS/%s/GEOMETRY.BIN", dataroot, cl[i]);
+            char gp2[1024]; n2_car_path(gp2, sizeof gp2, dataroot, cl[i], "GEOMETRY.BIN");
             long gl2 = 0; unsigned char *gd2 = n2_read_file(gp2, &gl2);
             if (!gd2) continue;
             N2Scene cs = {0}; N2CarConfig cc0 = {0};
@@ -16744,8 +16748,8 @@ int main(int argc, char **argv) {
     world_fog_load(troot, trackname);
     xpcity_barriers_select(troot, trackname);   /* Rockport: its races' MW barrier groups (else off) */
     rain_load_track(troot, trackname);   /* Rain / Wind / Night Raining Fog; ResetWorldTime */
-    snprintf(carp,    sizeof carp,    "%s/CARS/%s/GEOMETRY.BIN", dataroot, carname);
-    snprintf(cartexp, sizeof cartexp, "%s/CARS/%s/TEXTURES.BIN", dataroot, carname);
+    n2_car_path(carp, sizeof carp, dataroot, carname, "GEOMETRY.BIN");
+    n2_car_path(cartexp, sizeof cartexp, dataroot, carname, "TEXTURES.BIN");
     snprintf(pathp,   sizeof pathp,   "%s/TRACKS/%s", dataroot, circuit);
 
     /* --bundle-census (Milestone 84): every TEMP_/STARTFINGRAPHIC mesh in every
@@ -19204,7 +19208,7 @@ int main(int argc, char **argv) {
        track means a whole new load, so those re-launch the process (below);
        circuit is a cheap in-place reload. */
     #define MAXTRACK WORLD_MAXREG
-    #define MAXCARS  64
+    #define MAXCARS  160   /* 160: World Expansion: Cars */
     #define MAXCIRC  24
     char tracklist[MAXTRACK][64]; int seltrack = 0;
     int ntrack = res_list_tracks(troot, tracklist, MAXTRACK, trackname, &seltrack);
@@ -19226,7 +19230,7 @@ int main(int argc, char **argv) {
     BMARK("setup reached main.c:%d", __LINE__);
     for(int i=0;i<ncars;i++) {
         char path[1024];
-        snprintf(path,sizeof path,"%s/CARS/%s/TEXTURES.BIN",dataroot,carlist[i]);
+        n2_car_path(path, sizeof path, dataroot, carlist[i], "TEXTURES.BIN");
         FILE *f=fopen(path,"rb");
         if(!f)continue;
         int empty=fseek(f,0,SEEK_END)==0 && ftell(f)==0;

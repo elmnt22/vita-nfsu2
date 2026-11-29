@@ -4,6 +4,7 @@
  * save layout: ThePlayerCareer 0x85ad40, wallet +0x7134, stage infos
  * +0x72d8, stage +0x7af8, records +0x7afc/+0x7b00, event pile +0x7148,
  * current event +0x8738. GC <-> PC field pairs are in CAREER.md. */
+#include "addcar.h"
 #include "career.h"
 #include "airace.h"
 #include "beyond.h"
@@ -2349,6 +2350,7 @@ int career_qr_car_unlocked(int t)
 {
     static const int boot[8] = { 0, 1, 2, 5, 10, 25, 28, 22 };
     for (int i = 0; i < 8; i++) if (boot[i] == t) return 1;
+    if (addcar_is_type(t)) return 1;   /* World Expansion: Cars: open in Quick Race (the career's car lot unlocks them by stage) */
     return career_car_unlocked(t);
 }
 /* IsTrackUnlockedForQuickRace 80129844 (PC 0x5143c0): each event owning the

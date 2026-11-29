@@ -1,4 +1,5 @@
 /* resource.c — OpenUG2 ResourceManager module implementation. */
+#include "addcar.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -102,6 +103,11 @@ int res_list_cars(const char *dataroot, char (*list)[64], int max,
         n++;
     }
     if (cd) closedir(cd);
+    for (int a = 0; a < addcar_count() && n < max; a++) {   /* World Expansion: Cars (their own folders) */
+        snprintf(list[n], 64, "%s", addcar_name(a));
+        if (!strcmp(list[n], cur)) *sel = n;
+        n++;
+    }
     return n;
 }
 

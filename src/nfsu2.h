@@ -300,6 +300,16 @@ static int n2_world_batch_material_group(const N2Mesh *m, int effective_mode) {
 }
 
 /* ---- file I/O ---- */
+/* World Expansion: Cars (addcar.c) sets these at boot; tools and the native game leave them NULL.
+   n2_read_patch: a whole-file read of GLOBAL/GLOBALB.BUN gets the add-on car types (returns the
+   new buffer, frees the old one). n2_car_dir: the folder of an add-on car's files, NULL = CARS/<car>. */
+__attribute__((weak)) unsigned char *(*n2_read_patch)(const char *path, unsigned char *buf, long *len);
+__attribute__((weak)) const char *(*n2_car_dir)(const char *car);
+static int n2_car_path(char *out, size_t cap, const char *root, const char *car, const char *file) {
+    const char *dir = n2_car_dir && car ? n2_car_dir(car) : NULL;
+    if (dir) return snprintf(out, cap, "%s/%s", dir, file);
+    return snprintf(out, cap, "%s/CARS/%s/%s", root, car, file);
+}
 #ifdef __vita__
 #include <fcntl.h>
 #include <unistd.h>
@@ -310,7 +320,7 @@ static int n2_world_batch_material_group(const N2Mesh *m, int effective_mode) {
    pieces with the screen's frame pump between them keep it moving (hwlog
    play1116b; resource.h g_load_pump, a no-op off the frame thread). */
 extern void (*g_load_pump)(void);
-static unsigned char *n2_read_file(const char *path, long *out_len) {
+static unsigned char *n2_read_file_raw(const char *path, long *out_len) {
     int fd = open(path, O_RDONLY);
     if (fd < 0) return NULL;
     long n = (long)lseek(fd, 0, SEEK_END);
@@ -330,7 +340,7 @@ static unsigned char *n2_read_file(const char *path, long *out_len) {
     return buf;
 }
 #else
-static unsigned char *n2_read_file(const char *path, long *out_len) {
+static unsigned char *n2_read_file_raw(const char *path, long *out_len) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
@@ -341,6 +351,13 @@ static unsigned char *n2_read_file(const char *path, long *out_len) {
     return buf;
 }
 #endif
+static unsigned char *n2_read_file(const char *path, long *out_len) {
+    long n = 0;
+    unsigned char *buf = n2_read_file_raw(path, &n);
+    if (buf && n2_read_patch) buf = n2_read_patch(path, buf, &n);
+    if (out_len) *out_len = n;
+    return buf;
+}
 
 /* ---- language: eLanguages, LanguageInfoTable (GC 8035bc20, 11 rows {id,
    name, "LANGUAGES\<NAME>.BIN", texture info}). Consoles take the system

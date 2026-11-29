@@ -12,7 +12,7 @@ static float rdf(const unsigned char *p) { uint32_t u = rd32(p); float f; memcpy
 
 /* ---- car types ---------------------------------------------------------------- */
 static unsigned char *g_types; static int g_ntypes;
-static char g_tname[64][32];
+static char g_tname[128][32];   /* 128: World Expansion: Cars */
 
 int airace_types_init(const unsigned char *g, long len)
 {
@@ -28,7 +28,7 @@ int airace_types_init(const unsigned char *g, long len)
             if (!memcmp(g + k + 0x40, "CARS", 4) && g[k + 0x44] == 92) { r0 = k; break; }
         if (r0 < 0) break;
         int n = (int)((body + sz - r0) / N2_REC_SIZE);
-        if (n > 64) n = 64;
+        if (n > 128) n = 128;   /* World Expansion: Cars */
         g_types = (unsigned char *)malloc((size_t)n * N2_REC_SIZE);
         if (!g_types) return 0;
         memcpy(g_types, g + r0, (size_t)n * N2_REC_SIZE);
@@ -61,8 +61,8 @@ int airace_type_suv(int t) { return t >= 0 && t < g_ntypes ? g_types[t * N2_REC_
    quota left, else one in use, else the first. */
 int airace_traffic_types(int region, int n, AiRng *rng, int *out)
 {
-    int list[64], used[64], nl = 0, avail = 0, distinct = 0;
-    for (int t = 0; t < g_ntypes && nl < 64; t++)
+    int list[128], used[128], nl = 0, avail = 0, distinct = 0;
+    for (int t = 0; t < g_ntypes && nl < 128; t++)
         if ((int)rd32(g_types + t * N2_REC_SIZE + 0x844) == 2) { used[nl] = 0; list[nl++] = t; }
     if (nl < 1) return 0;
     for (int i = 0; i < nl; i++) if (0 < (signed char)g_types[list[i] * N2_REC_SIZE + 0x854 + region]) avail++;
@@ -180,8 +180,8 @@ static void pick_names(AiRng *rng, const char **out, int n)
 }
 static float stock_level(int type)
 {
-    static float cache[64]; static int have[64];
-    if (type < 0 || type >= 64) return 99;
+    static float cache[128]; static int have[128];
+    if (type < 0 || type >= 128) return 99;
     if (!have[type]) {
         unsigned char built[N2_REC_SIZE];
         PerfParts pp; perf_clear(&pp);
