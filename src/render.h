@@ -415,6 +415,7 @@ void   render_carfx_end(void);
    colour = 2 * tex * saturate(SH(N) * (DiffuseMin + DiffuseRange * N.E)).
    Uniforms: uMVP, uEye, uSH0..9, uDMin, uDRange, uTex, uCut, uBlend, uDofW. */
 GLuint render_bone_program(void);
+GLuint render_bone_program_solid(void);   /* the same without the discard; 0 = none */
 
 /* worldnodepth.fx: the Acid particles (aciddraw.c). Attributes aPos 0,
    aUV 1, aColor 3 (normalised bytes); uniforms uMVP, uTex. */

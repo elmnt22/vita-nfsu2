@@ -4640,6 +4640,39 @@ static const char *FS_BONE =
     "  vec4 t=texture2D(uTex,vUV);\n"
     "  if(uCut>0.5 && t.a<0.5) discard;\n"
     "  gl_FragColor=vec4(clamp(2.0*t.rgb*vD.rgb,0.0,1.0),uBlend>0.5?t.a:" DOF_ALPHA("1.0") "); }\n";
+/* FS_BONE without the discard, for the slices with uCut 0 and the shadows
+   (perf review D 9): a program that can discard loses the hidden-surface
+   removal for every draw it runs; same pixels */
+static const char *FS_BONE_SOLID =
+    GLSL_HEADER
+    "varying vec2 vUV; varying vec4 vD; varying float vDepth;\n"
+    "uniform sampler2D uTex; uniform float uCut, uBlend, uDofW;\n"
+    "void main(){\n"
+    "  vec4 t=texture2D(uTex,vUV);\n"
+    "  gl_FragColor=vec4(clamp(2.0*t.rgb*vD.rgb,0.0,1.0),uBlend>0.5?t.a:" DOF_ALPHA("1.0") "); }\n";
+/* 0 = unavailable or nobonesolid.txt: everything on render_bone_program */
+GLuint render_bone_program_solid(void) {
+    static GLuint prog; static int tried;
+    if (tried) return prog;
+    tried = 1;
+    FILE *f = fopen("ux0:data/NFSU2/nobonesolid.txt", "rb");
+    if (f || getenv("OPENUG2_NOBONESOLID")) { if (f) fclose(f); printf("worldbone: one program (nobonesolid.txt)\n"); return 0; }
+#ifdef __vita__
+    prog = program_cached(VS_BONE, FS_BONE_SOLID);
+#else
+    prog = glCreateProgram();
+    glAttachShader(prog, compile(GL_VERTEX_SHADER, VS_BONE));
+    glAttachShader(prog, compile(GL_FRAGMENT_SHADER, FS_BONE_SOLID));
+    glBindAttribLocation(prog, 0, "aPos");
+    glBindAttribLocation(prog, 1, "aUV");
+    glBindAttribLocation(prog, 2, "aNor");
+    glLinkProgram(prog);
+#endif
+    GLint ok = 0; glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    printf("worldbone solid program (no discard): %s\n", ok ? "ok" : "link failed");
+    if (!ok) { glDeleteProgram(prog); prog = 0; }
+    return prog;
+}
 GLuint render_bone_program(void) {
     static GLuint prog; static int tried;
     if (tried) return prog;
