@@ -327,6 +327,7 @@ const char *vita_user_name(void) {
 void vita_parallel_for(int n, void (*fn)(int i, void *ctx), void *ctx) { for (int i = 0; i < n; i++) fn(i, ctx); }
 void vita_parallel_async(int n, void (*fn)(int i, void *ctx), void *ctx) { for (int i = 0; i < n; i++) fn(i, ctx); }
 void vita_parallel_join(void) {}
+int vita_parallel_pending(void) { return 0; }
 /* GPU-buffer copies: inline here (the Vita runs them on a worker) */
 void vita_copy_push(void *dst, const void *src, unsigned n) { memcpy(dst, src, n); }
 int vita_copy_idle(void) { return 1; }

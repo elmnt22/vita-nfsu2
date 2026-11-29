@@ -1326,6 +1326,7 @@ static int pair_propish(const World *W, const CPair *p)
    serial loop does: the results are the same. ccserial.txt /
    OPENUG2_CCSERIAL = serial. */
 extern void vita_parallel_for(int n, void (*fn)(int i, void *ctx), void *ctx);
+extern int vita_parallel_pending(void);
 typedef struct { World *W; const int *idx; Contact *k; int *ok; unsigned char *hit; Uint64 *dt; } NarrowJob;
 static void narrow_job(int j, void *ctx)
 {
@@ -1355,7 +1356,9 @@ static long g_cc_par_passes, g_cc_par_narrows;
 static void narrow_pass(World *W, const int *idx, int cnt, Contact *list, int *nl, Uint64 *prop_used)
 {
     if (g_cc_par < 0) carcoll_read_switches();
-    if (!g_cc_par || cnt < CC_PAR_MIN) {
+    /* the traffic steps' async work still out: serial, not a wait for it
+       (hw1129s9: 4-pair passes waited 5-15 ms inside the parallel-for's join) */
+    if (!g_cc_par || cnt < CC_PAR_MIN || vita_parallel_pending()) {
         for (int j = 0; j < cnt; j++) {
             Contact c;
             int pp = prop_used && pair_propish(W, &W->pairs[idx[j]]);
