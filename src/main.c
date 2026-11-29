@@ -31194,6 +31194,24 @@ int main(int argc, char **argv) {
                player's tick near Bayview's (hwxp6: 2.0-2.3 ms vs 1.0) */
             smk_set_live_cap(g_bey_xp ? 16 : 32);
             carcoll_set_prop_world_cap(g_bey_xp ? 4 : 1000);   /* hwxp6: 20-resolve passes of 15-22 ms */
+            {   /* native 11-29 (hw1129s7): prop-only contact work 1.5 ms a run in
+                   the expansion cities; noprobudget.txt / OPENUG2_NOPROPBUDGET: none */
+                static int off = -1;
+                if (off < 0) {
+                    FILE *pf = fopen("ux0:data/NFSU2/noprobudget.txt", "rb");
+                    off = pf || getenv("OPENUG2_NOPROPBUDGET");
+                    if (pf) fclose(pf);
+                }
+                static int pb_was = -1; int pb_on = g_bey_xp && !off;
+                static float pb_ms = -1;   /* OPENUG2_PROPBUDGET=ms: test aid (the sim is ~50x the Vita) */
+                if (pb_ms < 0) pb_ms = getenv("OPENUG2_PROPBUDGET") ? (float)atof(getenv("OPENUG2_PROPBUDGET")) : 1.5f;
+                carcoll_set_prop_budget(pb_on ? pb_ms : 0.0f);
+                if (pb_on != pb_was) {
+                    if (pb_on) printf("contacts: prop-only work %.3f ms a run\n", pb_ms);
+                    else printf("contacts: prop-only work not limited\n");
+                }
+                pb_was = pb_on;
+            }
             beyond_events_select(g_bey_xp ? xpcity_region(trackname) : NULL);
             g_bey_roam = ((beyond_enabled() && beyond_is_track(trackname)) || g_bey_xp) && race_state == 1 && !RT_RACE && !g_fe && !g_shop;
             g_bey_scene = &scene;

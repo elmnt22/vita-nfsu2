@@ -1279,6 +1279,17 @@ int carcoll_car_pairs(int (*ab)[2], float *dist, int *touch, int max)
 
 static int g_prop_world_cap = 1000;
 void carcoll_set_prop_world_cap(int cap) { g_prop_world_cap = cap; }
+/* native 11-29 (hw1129s7): a run with ~15 live props re-tested ~220 prop
+   pairs at ~80 us (bisection + push-out of props resting a little inside the
+   ground), 10-30 ms in one run. Past the budget the prop-only pairs wait for
+   the next tick, as the world cap's do; anything with a car stays exact. */
+static float g_prop_budget_ms;
+static long g_prop_skipped;
+void carcoll_set_prop_budget(float ms) { g_prop_budget_ms = ms; }
+static int pair_propish(const World *W, const CPair *p)
+{
+    return W->cars[p->a].ops && (p->b < 0 || W->cars[p->b].ops);
+}
 
 int carcoll_run_all(CarCollCar *cars, int n, WColl *w, CarCollHit *hits, int maxhits,
                     CarCollWake wake, void *user)
@@ -1301,9 +1312,16 @@ int carcoll_run_all(CarCollCar *cars, int n, WColl *w, CarCollHit *hits, int max
     W.pos = (const float (*)[3])bpos;
     for (int i = 0; i < n; i++) broadphase(&W, i);
     Uint64 c1 = SDL_GetPerformanceCounter();
+    Uint64 pb_used = 0, pb_max = g_prop_budget_ms > 0
+        ? (Uint64)((double)g_prop_budget_ms * (double)SDL_GetPerformanceFrequency() / 1000.0) : 0;
+#define PB_OVER(p) (pb_max && pb_used > pb_max && pair_propish(&W, (p)))
     for (int i = 0; i < W.npairs; i++) {
         Contact k;
+        if (PB_OVER(&pairs[i])) { g_prop_skipped++; continue; }
+        int pp = pb_max && pair_propish(&W, &pairs[i]);
+        Uint64 n0 = pp ? SDL_GetPerformanceCounter() : 0;
         if (narrow(&W, i, &k)) insert_contact(list, &nl, &k);
+        if (pp) pb_used += SDL_GetPerformanceCounter() - n0;
     }
     Uint64 c2 = SDL_GetPerformanceCounter();
     int iters = 0, it_world = 0, it_prop = 0, it_car = 0, it_pw = 0;
@@ -1321,6 +1339,11 @@ int carcoll_run_all(CarCollCar *cars, int n, WColl *w, CarCollHit *hits, int max
             for (int i = 1; i < nl; i++) list[i - 1] = list[i];
             nl--; iters--; continue;
         }
+        if (PB_OVER(p)) {   /* the prop budget is spent: as the cap above */
+            for (int i = 1; i < nl; i++) list[i - 1] = list[i];
+            nl--; iters--; g_prop_skipped++; continue;
+        }
+        int pp_res = pb_max && pair_propish(&W, p);
         if (p->b < 0 && cars[p->a].ops) it_pw++;
         if (p->b < 0) it_world++; else if (cars[p->a].ops || cars[p->b].ops) it_prop++; else it_car++;
         Uint64 r0 = SDL_GetPerformanceCounter();
@@ -1328,6 +1351,7 @@ int carcoll_run_all(CarCollCar *cars, int n, WColl *w, CarCollHit *hits, int max
             done++;
         Uint64 r1 = SDL_GetPerformanceCounter();
         rl_res += r1 - r0;
+        if (pp_res) pb_used += r1 - r0;
         p->count++;
         /* 0x5af090: drop the contacts of the moved cars, look for new
            neighbours (0x5b23b0) and test their pairs again, under 2 tries */
@@ -1351,9 +1375,13 @@ int carcoll_run_all(CarCollCar *cars, int n, WColl *w, CarCollHit *hits, int max
             const CPair *q = &pairs[i];
             int touches = q->a == ma || q->b == ma || (mb >= 0 && (q->a == mb || q->b == mb));
             if (!touches || q->count >= 2) continue;       /* DAT_802084 */
+            if (PB_OVER(q)) { g_prop_skipped++; continue; }
             Contact c2;
             rl_narrows++;
+            int pp = pb_max && pair_propish(&W, q);
+            Uint64 n0 = pp ? SDL_GetPerformanceCounter() : 0;
             if (narrow(&W, i, &c2)) insert_contact(list, &nl, &c2);
+            if (pp) pb_used += SDL_GetPerformanceCounter() - n0;
         }
         rl_nr += SDL_GetPerformanceCounter() - b1;
         (void)first;
@@ -1382,11 +1410,13 @@ int carcoll_run_all(CarCollCar *cars, int n, WColl *w, CarCollHit *hits, int max
             }
         }
         if (n > 1 && ++runs >= 1200) {
-            printf("contacts over %ld runs: broadphase %.3f (world %.3f) narrow %.3f resolve %.3f ms/run, %.1f pairs, %.2f resolves (%d bodies)\n",
-                   runs, tb / runs, tw / runs, tn / runs, tr / runs, (double)pairs_sum / runs, (double)iters_sum / runs, n);
-            tb = tn = tr = tw = 0; runs = pairs_sum = iters_sum = 0;
+            printf("contacts over %ld runs: broadphase %.3f (world %.3f) narrow %.3f resolve %.3f ms/run, %.1f pairs, %.2f resolves (%d bodies), prop budget %.1f ms skipped %ld\n",
+                   runs, tb / runs, tw / runs, tn / runs, tr / runs, (double)pairs_sum / runs, (double)iters_sum / runs, n,
+                   g_prop_budget_ms, g_prop_skipped);
+            tb = tn = tr = tw = 0; runs = pairs_sum = iters_sum = 0; g_prop_skipped = 0;
         }
     }
+#undef PB_OVER
     g_npairs = W.npairs;
     return done;                                           /* impulses applied */
 }

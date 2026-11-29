@@ -1272,11 +1272,51 @@ finish:
     g.st_sec_up++;
     return 1;
 }
+/* hw1129s6/s7: a zone change unloads every unwanted section in one frame,
+   14-58 ms on the Vita (frees + glDeleteBuffers + waiting on a section's
+   copies). The section leaves the lists at once (state 0, unregistered, one
+   g_gen bump as before); its memory goes to a graveyard that rs_grave_drain
+   frees ~1 ms a frame. rsunloadnow.txt / OPENUG2_RSUNLOADNOW = all at once. */
+#define RS_GRAVE 96
+static RsSec *g_grave[RS_GRAVE];
+static int g_ngrave, rs_grave_on = -1;
+static long rs_st_grave;            /* sections freed later (stats) */
+static void rs_grave_free(RsSec *c) {
+    while (c->cp_state == 1 && !vita_copy_passed(c->cp_mark)) SDL_Delay(0);
+    rs_sec_free_all(c);
+    free(c);
+}
+/* blocking = all of it (stop / park); else until the deadline, copies still running skipped */
+static void rs_grave_drain(int blocking, Uint64 deadline) {
+    int keep = 0;
+    for (int i = 0; i < g_ngrave; i++) {
+        RsSec *c = g_grave[i];
+        if (!blocking && (SDL_GetPerformanceCounter() >= deadline
+                          || (c->cp_state == 1 && !vita_copy_passed(c->cp_mark)))) { g_grave[keep++] = c; continue; }
+        rs_grave_free(c);
+    }
+    g_ngrave = keep;
+}
 static void rs_unload(RsSec *s) {
-    /* copies still running into its buffers, from its CPU arrays: let them pass */
-    while (s->cp_state == 1 && !vita_copy_passed(s->cp_mark)) SDL_Delay(0);
     if (s->state == 4) rs_unregister(s);
-    rs_sec_free_all(s);
+    if (rs_grave_on < 0) {
+        FILE *f = fopen("ux0:data/NFSU2/rsunloadnow.txt", "rb");
+        rs_grave_on = !(f || getenv("OPENUG2_RSUNLOADNOW"));
+        if (f) fclose(f);
+        printf("rstream: unloaded sections %s%c", rs_grave_on ? "freed over the next frames (~1 ms a frame)" : "freed at once (rsunloadnow.txt)", 10);
+    }
+    RsSec *c = rs_grave_on && g_ngrave < RS_GRAVE ? (RsSec *)malloc(sizeof *c) : NULL;
+    if (c) {   /* its memory moves; the slot is empty for the next build */
+        *c = *s;
+        s->page = NULL; s->npage = 0; s->bpage = NULL; s->nbpage = 0; s->bake_v = 0; s->unbaked = 0;
+        s->mesh = NULL; s->nmesh = 0; s->sol = NULL; s->nsol = 0; s->scen = NULL; s->nscen = 0;
+        s->texs = NULL; s->ntex = 0; s->bytes_gpu = 0; s->cp_state = 0;
+        g_grave[g_ngrave++] = c; rs_st_grave++;
+    } else {
+        /* copies still running into its buffers, from its CPU arrays: let them pass */
+        while (s->cp_state == 1 && !vita_copy_passed(s->cp_mark)) SDL_Delay(0);
+        rs_sec_free_all(s);
+    }
     s->state = 0;
     g.st_unload++;
 }
@@ -1370,6 +1410,7 @@ void rstream_park_for(const char *next_track) {
         if (L == 24 || L == 25) { keep += s->state == 3 || s->state == 4; continue; }
         if (s->state) rs_unload(s);
     }
+    rs_grave_drain(1, 0);
     free(g.tpk.blk); memset(&g.tpk, 0, sizeof g.tpk);
     g.pin = NULL; g.pinlen = 0;   /* borrowed: the caller unpins it next */
     int ntex = 0; for (int i = 0; i < RS_TEXCAP; i++) ntex += g_tex[i].state == 3;
@@ -1386,6 +1427,7 @@ void rstream_stop(void) {
         SDL_WaitThread(g.thr, NULL); g.thr = NULL;
     }
     for (int i = 0; i < g.nsec; i++) if (g.sec[i].state) rs_unload(&g.sec[i]);
+    rs_grave_drain(1, 0);
     for (int i = 0; i < RS_TEXCAP; i++) {
         if (g_tex[i].state == 3 && g_tex[i].tex) glDeleteTextures(1, &g_tex[i].tex);
         free(g_tex[i].t.rgb); free(g_tex[i].t.alpha); free(g_tex[i].t.dxt);
@@ -1689,6 +1731,11 @@ void rstream_update(const float cam[3]) {
             }
         }
         tz1 = SDL_GetPerformanceCounter();
+    }
+    if (g_ngrave) {   /* the unloaded sections' memory, ~1 ms a frame (counted with the unloads) */
+        Uint64 gz0 = SDL_GetPerformanceCounter();
+        rs_grave_drain(0, gz0 + f / 1000);
+        tz1 += SDL_GetPerformanceCounter() - gz0;
     }
     /* uploads: textures, then built sections, ~3 ms a frame (more while nothing is drawn yet) */
     int have4 = 0; for (int i = 0; i < g.nsec && !have4; i++) have4 = g.sec[i].state == 4 && rs_letter(g.sec[i].number) < 24;
@@ -2343,8 +2390,8 @@ int rstream_draw(const RsDrawCtx *c) {
         g.st_draws = g.st_inst = g.st_frames = 0; memset(g.st_cull, 0, sizeof g.st_cull);
         printf("rstream: decoded backlog %ld KB now, %ld KB peak, worker waited %ld ms, %ld uploads from loading frames\n",
                g.dec_bytes / 1024, g.dec_peak / 1024, g.st_dec_wait_ms, g.st_pump_up);
-        printf("rstream: worst frame of the last %d: update %.1f ms (wanted %.1f, textures %.1f, zones %.1f, unloads %.1f, one section upload %.1f ms), draw %.1f ms (cull %.1f) | sections through the copy worker %ld | worst texture %.1f ms (%c %dx%d: prep %.1f teximage %.1f mipmaps %.1f), %ld over 4 ms\n",
-               (int)F, rs_worst_upd, rs_worst_part[0], rs_worst_part[1], rs_worst_part[2], rs_worst_part[3], rs_worst_act, rs_worst_draw, rs_worst_cull, rs_st_async,
+        printf("rstream: worst frame of the last %d: update %.1f ms (wanted %.1f, textures %.1f, zones %.1f, unloads %.1f, one section upload %.1f ms), draw %.1f ms (cull %.1f) | sections through the copy worker %ld, freed later %ld (%d waiting) | worst texture %.1f ms (%c %dx%d: prep %.1f teximage %.1f mipmaps %.1f), %ld over 4 ms\n",
+               (int)F, rs_worst_upd, rs_worst_part[0], rs_worst_part[1], rs_worst_part[2], rs_worst_part[3], rs_worst_act, rs_worst_draw, rs_worst_cull, rs_st_async, rs_st_grave, g_ngrave,
                rs_worst_tex, rs_worst_tex_kind, rs_worst_tex_w, rs_worst_tex_h, rs_worst_tex_part[0], rs_worst_tex_part[1], rs_worst_tex_part[2], rs_st_slowtex);
         rs_worst_tex = 0; rs_worst_tex_kind = '-';
         rs_worst_upd = rs_worst_act = rs_worst_draw = rs_worst_cull = 0;
