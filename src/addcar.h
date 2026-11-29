@@ -23,6 +23,7 @@ int addcar_count(void);                  /* add-on cars in the table (0 = off) *
 const char *addcar_name(int i);          /* its UG2 name (type ADDCAR_RETAIL_TYPES + i) */
 int addcar_index(const char *name);      /* -1 = not an add-on car */
 int addcar_is_type(int type);            /* 1 = type is an add-on car */
+const char *addcar_lot_twin(const char *name);   /* career lot: the UG2 car it unlocks with (NULL = open) */
 /* C7: car i's source game (CC_GAME_*), its badge / brand texture name suffixes in that game's
    front end (brand NULL: UG2 has the make's logo); the logo cache path (shop.c builds it) */
 int addcar_logo(int i, const char **badge, const char **brand);

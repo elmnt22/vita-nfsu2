@@ -1029,3 +1029,70 @@ void addcar_init(const char *dataroot)
     n2_car_dir = car_dir;
     printf("addcar: %d add-on cars (types %d..%d)\n", g_n, ADDCAR_RETAIL_TYPES, ADDCAR_RETAIL_TYPES + g_n - 1);
 }
+
+/* F5: the career car lot. UG2 opens its cars by stage (the GLOBALB car unlock records); an add-on car opens
+   with the UG2 car of its rating's stage (perf_rating bands fitted on UG2's cars, re-tools vlt/lot_gen.py) */
+typedef struct { const char *name, *twin; } AcLot;
+static const AcLot k_lot[] = {   /* name, the UG2 car it unlocks with */
+    { "300C", "RSX" },   /* 215 */
+    { "911GT2", "IMPREZAWRX" },   /* 423 */
+    { "911TURBO", "IMPREZAWRX" },   /* 398 */
+    { "997GT3RS", "IMPREZAWRX" },   /* 384 */
+    { "997S", "350Z" },   /* 324 */
+    { "997TT", "IMPREZAWRX" },   /* 408 */
+    { "A4", "RSX" },   /* 218 */
+    { "BMWM3", "IMPREZAWRX" },   /* 385 */
+    { "BMWM3GTR", "IMPREZAWRX" },   /* 385 */
+    { "BMWM3GTRE46", "IMPREZAWRX" },   /* 703 */
+    { "BRERA", "COROLLA" },   /* 163 */
+    { "CAMARO", "RSX" },   /* 270 */
+    { "CAMARON", "IMPREZAWRX" },   /* 693 */
+    { "CARRERAGT", "IMPREZAWRX" },   /* 510 */
+    { "CAYMANS", "350Z" },   /* 306 */
+    { "CCX", "IMPREZAWRX" },   /* 325 */
+    { "CHALLENGER71", "350Z" },   /* 324 */
+    { "CHALLENGERN", "IMPREZAWRX" },   /* 545 */
+    { "CHARGER06", "RSX" },   /* 251 */
+    { "CHARGER69", "IMPREZAWRX" },   /* 377 */
+    { "CHEVELLE", "IMPREZAWRX" },   /* 372 */
+    { "CLIO", "RSX" },   /* 252 */
+    { "CLK500", "RSX" },   /* 270 */
+    { "COBALTSS", "COROLLA" },   /* 191 */
+    { "CORVETTE", "IMPREZAWRX" },   /* 333 */
+    { "CORVETTEC6R", "IMPREZAWRX" },   /* 570 */
+    { "CORVETTEZ06", "IMPREZAWRX" },   /* 675 */
+    { "CTS", "RSX" },   /* 234 */
+    { "CUDA", "IMPREZAWRX" },   /* 389 */
+    { "DB9", "IMPREZAWRX" },   /* 336 */
+    { "ECLIPSEGT", "RSX" },   /* 270 */
+    { "ELISE", "350Z" },   /* 302 */
+    { "EUROPA", "COROLLA" },   /* 186 */
+    { "FORDGT", "IMPREZAWRX" },   /* 365 */
+    { "GALLARDO", "IMPREZAWRX" },   /* 382 */
+    { "GTI", "350Z" },   /* 280 */
+    { "IMPREZASTI06", "IMPREZAWRX" },   /* 325 */
+    { "JAGUARXK", "COROLLA" },   /* 192 */
+    { "LANCEREVO9", "IMPREZAWRX" },   /* 328 */
+    { "MAZDASPEED3", "COROLLA" },   /* 195 */
+    { "MONARO", "RSX" },   /* 224 */
+    { "MR2", "COROLLA" },   /* 176 */
+    { "MURCIELAGO", "IMPREZAWRX" },   /* 447 */
+    { "MURCIELAGO640", "IMPREZAWRX" },   /* 438 */
+    { "MUSTANGSHLBYN", "IMPREZAWRX" },   /* 621 */
+    { "MUSTANGSHLBYO", "IMPREZAWRX" },   /* 375 */
+    { "PUNTO", "RSX" },   /* 219 */
+    { "R32", "350Z" },   /* 278 */
+    { "R8", "IMPREZAWRX" },   /* 480 */
+    { "ROADRUNNER", "IMPREZAWRX" },   /* 391 */
+    { "RX8SPEEDT", "RSX" },   /* 262 */
+    { "SL500", "RSX" },   /* 273 */
+    { "SL65", "IMPREZAWRX" },   /* 357 */
+    { "SLR", "IMPREZAWRX" },   /* 412 */
+    { "VIPER", "IMPREZAWRX" },   /* 370 */
+    { "ZONDA", "IMPREZAWRX" },   /* 367 */
+};
+const char *addcar_lot_twin(const char *name)
+{
+    for (size_t i = 0; name && i < sizeof k_lot / sizeof *k_lot; i++) if (!strcmp(k_lot[i].name, name)) return k_lot[i].twin;
+    return NULL;
+}

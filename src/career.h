@@ -334,6 +334,8 @@ typedef struct {
     uint32_t handle;                  /* +4 FEngHashString("CAREER_SLOT_%d") */
     uint8_t  locked;                  /* +0x7f4 (PC u8) */
     uint8_t  has;                     /* +0x7f8 (PC +0x7f5) a car is in the slot */
+    uint8_t  dormant;                 /* port: the save's car is not here (an add-on car, Cars off / files gone):
+                                         the slot reads empty, its car is saved as it was until a car goes in */
     uint32_t stock;                   /* the FEStockCar it came from: bStringHash("STOCK_<type>") */
     int      type;                    /* its car type (PresetCarSlot +0x20), -1 none */
     char     cfg[CAREER_CFG_MAX];     /* the customization, a garage.txt car line ("" = stock) */

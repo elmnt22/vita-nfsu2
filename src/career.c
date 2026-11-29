@@ -2307,6 +2307,7 @@ int career_first_empty_slot(void)                                       /* FindF
 static int stock_type_ok(int t)
 {
     const unsigned char *r = airace_type_rec(t);
+    if (addcar_is_type(t)) return r != NULL;   /* World Expansion: Cars: a converted car is a stock car */
     return t >= 0 && t < 0x2e && r && r[0x40] && (r[0xda] & 2) && rd32(r + 0x844) == 0;
 }
 uint32_t career_stock_handle(int t)
@@ -2318,7 +2319,7 @@ uint32_t career_stock_handle(int t)
 }
 int career_stock_type(uint32_t stock)
 {
-    for (int t = 0; t < airace_ntypes() && t < 0x2e; t++)
+    for (int t = 0; t < airace_ntypes() && (t < 0x2e || addcar_is_type(t)); t++)
         if (stock && career_stock_handle(t) == stock) return t;
     return -1;
 }
@@ -2329,8 +2330,17 @@ int career_car_in_region(int t) { return t != 7 && t != 6; }
 /* BuildUnlockedCareerCarList 801273d8: every type but the ones a car unlock
    record (GLOBALB 0x34a1f, {type hash, region 0 event, region 1 event}) ties to
    an event not completed yet */
+static int type_by_name(const char *nm)
+{
+    for (int t = 0; nm && t < airace_ntypes() && t < 0x2e; t++) if (!strcmp(type_name(t), nm)) return t;
+    return -1;
+}
 int career_car_unlocked(int t)
 {
+    if (addcar_is_type(t)) {   /* F5: opens with the UG2 car of its rating's stage (addcar_lot_twin) */
+        int u = type_by_name(addcar_lot_twin(type_name(t)));
+        return u < 0 || career_car_unlocked(u);
+    }
     for (long k = 0; k + CAR_CARUNLOCK <= TN[14]; k += CAR_CARUNLOCK) {
         const unsigned char *u = T[14] + k;
         const unsigned char *ev = career_event_by_handle(rd32(u + 4));  /* GetBuildRegion 0 */
@@ -2376,7 +2386,7 @@ int career_qr_track_unlocked(int race)
 int career_lot_cars(int *types, int max)
 {
     int n = 0;
-    for (int t = 0; t < airace_ntypes() && t < 0x2e; t++) {
+    for (int t = 0; t < airace_ntypes() && (t < 0x2e || addcar_is_type(t)); t++) {
         if (!stock_type_ok(t) || !career_car_in_region(t)) continue;
         if (career_car_on_disc && !career_car_on_disc(t)) continue;
         if (!career_car_unlocked(t)) continue;
@@ -2398,7 +2408,7 @@ static void choose_for_slot(CareerCar *c, uint32_t stock)
        5 slots at +0x348 (0x29 bytes each) -> CustomPhysicsTunings::Reset(-1)
        801ca218 = bMemSet 100 over 0x17 + 9 + 9 bytes (CONFIRMED G5 11-01) */
     memset(c->tune, 100, sizeof c->tune);
-    c->has = 1;
+    c->has = 1; c->dormant = 0;
 }
 void career_choose_car(int slot, uint32_t stock)                        /* CommitChooseCar 801272b8 */
 {
@@ -2510,7 +2520,8 @@ long career_cars_save(unsigned char *out, long cap)
     for (int i = 0; i < g_nccar; i++) {
         const CareerCar *c = &g_ccar[i];
         uint16_t len = (uint16_t)strlen(c->cfg);
-        CC_PUT(&c->handle, 4); CC_PUT(&c->locked, 1); CC_PUT(&c->has, 1); CC_PUT(&c->stock, 4);
+        uint8_t has = c->has || c->dormant;   /* a dormant slot keeps its car in the save */
+        CC_PUT(&c->handle, 4); CC_PUT(&c->locked, 1); CC_PUT(&has, 1); CC_PUT(&c->stock, 4);
         CC_PUT(&len, 2); CC_PUT(c->cfg, len);
         CC_PUT(c->own_ent, 12); CC_PUT(c->own_perf, 16); CC_PUT(&c->spent, 4);
         CC_PUT(&c->nown, 2); CC_PUT(c->own, 4L * c->nown);
@@ -2565,8 +2576,8 @@ static int cc_parse(const unsigned char *p, long n)   /* into g_cc_parse; 1 = th
         }
         c->type = c->has ? career_stock_type(c->stock) : -1;
         if (c->has && c->type < 0) {
-            printf("career: slot %d car %08x is not a stock car\n", k, (unsigned)c->stock);
-            c->has = 0; c->cfg[0] = 0;
+            printf("career: slot %d car %08x is not here (kept in the save, the slot reads empty)\n", k, (unsigned)c->stock);
+            c->has = 0; c->dormant = 1;   /* F5: an add-on car with Cars off / its files gone */
         }
     }
     if (i != n) return 0;

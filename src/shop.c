@@ -8589,7 +8589,7 @@ static void csel_enter(Shop *s) {
             char *cf = strchr(nm, ':'); if (cf) *cf++ = 0;
             for (int t = 0; t < airace_ntypes(); t++)
                 if (!strcmp(airace_type_name(t), nm)) {
-                    c->type = t; c->has = 1; c->cfg[0] = 0;
+                    c->type = t; c->has = 1; c->dormant = 0; c->cfg[0] = 0;
                     if (cf) snprintf(c->cfg, sizeof c->cfg, "%s", getenv("OPENUG2_SIM_CAR2") + (cf - nm));
                     printf("sim: OPENUG2_SIM_CAR2 -- %s in slot %d\n", nm, i);
                 }
