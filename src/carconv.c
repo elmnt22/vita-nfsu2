@@ -86,6 +86,20 @@ static size_t jdlz(const uint8_t *s, size_t slen, uint8_t *out, size_t cap)
 static CcStats g_st;
 static int g_game;
 static const char *g_src, *g_dst;
+/* the collision hull (MW/Carbon cars have none in GEOMETRY.BIN; UG2's carcoll reads <CAR>_CV
+   from chunk 0x80034020): the stock LOD A body's box (KIT00 body, bumpers, skirts) for the
+   lower part, the highest stock part (not wheels, spoilers, driver) for the roof */
+static const char *g_cur;               /* the object being converted */
+static float g_blo[3], g_bhi[3], g_top;
+static int g_hull_kind(void)
+{
+    const char *n = g_cur; size_t l = n ? strlen(n) : 0;
+    if (l < 3 || n[l - 2] != '_' || n[l - 1] != 'A' || !strstr(n, "_KIT00_")) return 0;
+    if (strstr(n, "_BODY") || strstr(n, "_BUMPER") || strstr(n, "_SKIRT")) return 2;
+    if (strstr(n, "WHEEL") || strstr(n, "SPOILER") || strstr(n, "DRIVER") || strstr(n, "BRAKE_") ||
+        strstr(n, "ANTENNA") || strstr(n, "EXHAUST")) return 0;
+    return 1;
+}
 
 /* the object's name (0x134011 +0xa0 MW / +0xa4 UG2), "" if none */
 static void obj_name(const uint8_t *p, size_t n, char out[96])
@@ -203,6 +217,15 @@ static void conv_mesh(Buf *o, const uint8_t *p, size_t n)
             const uint8_t *r = grp + g * grec;
             uint8_t u[60]; memset(u, 0, sizeof u);
             uint32_t cnt = gt[g] * 3, tex = r[0x18], mat = r[0x1d], fl = rd32(r + 0x38);
+            int hk = g_hull_kind();
+            if (hk) {
+                float lo[3], hi[3]; memcpy(lo, r, 12); memcpy(hi, r + 12, 12);
+                if (hi[2] > g_top && hi[2] < 3.0f) g_top = hi[2];
+                if (hk == 2) for (int k = 0; k < 3; k++) {
+                    if (lo[k] < g_blo[k]) g_blo[k] = lo[k];
+                    if (hi[k] > g_bhi[k]) g_bhi[k] = hi[k];
+                }
+            }
             memcpy(u + 0, r + 0, 12); memcpy(u + 12, &cnt, 4); memcpy(u + 16, r + 12, 12);
             memcpy(u + 28, &tex, 4); memcpy(u + 32, &mat, 4); memcpy(u + 52, &start, 4);
             memcpy(u + 56, &fl, 4);
@@ -241,6 +264,7 @@ static void conv_object(Buf *o, const uint8_t *p, size_t n)
         snprintf(out_nm, sizeof out_nm, "%s%s", g_dst, nm + sl); g_st.renamed++;
     } else snprintf(out_nm, sizeof out_nm, "%s", nm);
     g_st.objects_out++;
+    g_cur = nm;
     size_t obj = open_chunk(o, 0x80134010);
     for (size_t q = 0; q + 8 <= n; ) {
         uint32_t id = rd32(p + q), sz = rd32(p + q + 4);
@@ -267,6 +291,36 @@ static void conv_object(Buf *o, const uint8_t *p, size_t n)
         q += 8 + sz;
     }
     close_chunk(o, obj);
+    g_cur = NULL;
+}
+
+/* 0x80034020 with one hull: 0x39200 (name at +0x1c of its 16-aligned body) + 0x39201 (48 B
+   vertices, position at +0x10), as carcoll.c hull_scan reads them; no 0x39202 neighbour lists */
+static void put_hull(Buf *o)
+{
+    if (!(g_bhi[0] > g_blo[0]) || !(g_top > g_bhi[2] * 0.5f)) return;
+    float x0 = g_blo[0], x1 = g_bhi[0], y = g_bhi[1] > -g_blo[1] ? g_bhi[1] : -g_blo[1];
+    float zb = g_blo[2] + 0.2f, zm = g_bhi[2], zt = g_top;
+    if (zm > zt - 0.1f) zm = zt - 0.1f;
+    if (zb > zm - 0.1f) zb = zm - 0.1f;
+    float cx0 = x0 + (x1 - x0) * 0.2f, cx1 = x1 - (x1 - x0) * 0.25f, cy = y * 0.85f;
+    float v[12][3] = {
+        { x0, -y, zb }, { x1, -y, zb }, { x0, y, zb }, { x1, y, zb },
+        { x0, -y, zm }, { x1, -y, zm }, { x0, y, zm }, { x1, y, zm },
+        { cx0, -cy, zt }, { cx1, -cy, zt }, { cx0, cy, zt }, { cx1, cy, zt } };
+    size_t top = open_chunk(o, 0x80034020);       /* top level, after the solid list */
+    size_t c = open_chunk(o, 0x39200);
+    size_t pad = (16 - (o->n % 16)) % 16;               /* body rounded up to 16 (hull_scan) */
+    putz(o, pad);
+    uint8_t h[0x3c]; memset(h, 0, sizeof h);
+    snprintf((char *)h + 0x1c, 32, "%s_CV", g_dst);
+    uint32_t nv = 12; memcpy(h + 0x14, &nv, 4);
+    put(o, h, sizeof h); close_chunk(o, c);
+    c = open_chunk(o, 0x39201);
+    putz(o, (16 - (o->n % 16)) % 16);                   /* vertices from the next 16 */
+    for (int i = 0; i < 12; i++) { uint8_t r[48]; memset(r, 0, sizeof r); memcpy(r + 0x10, v[i], 12); put(o, r, 48); }
+    close_chunk(o, c);
+    close_chunk(o, top);
 }
 
 /* a Carbon object out of its packed blocks; malloc'd, NULL on error */
@@ -291,6 +345,8 @@ int cc_geometry(const unsigned char *in, size_t n, int game, const char *src_nam
                 const char *dst_name, unsigned char **out, size_t *outn, CcStats *st)
 {
     memset(&g_st, 0, sizeof g_st);
+    for (int k = 0; k < 3; k++) { g_blo[k] = 1e9f; g_bhi[k] = -1e9f; }
+    g_top = -1e9f;
     g_game = game; g_src = src_name; g_dst = dst_name ? dst_name : src_name;
     *out = NULL; *outn = 0;
     Buf o = {0};
@@ -337,6 +393,7 @@ int cc_geometry(const unsigned char *in, size_t n, int game, const char *src_nam
         close_chunk(&o, top);
         q += 8 + sz;
     }
+    put_hull(&o);
     if (st) *st = g_st;
     if (o.oom || !g_st.objects_out) { free(o.p); return 1; }
     *out = o.p; *outn = o.n;
