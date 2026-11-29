@@ -1389,6 +1389,21 @@ void carsfx_ai_perf(const int *turbo_level, const int *nos_level, int n)
 }
 /* carsfx_ai_engine_level: each AI car's EAXCar +0x94 (CarPreSetup 0x4593b0) */
 static int g_aielv[CARSFX_AI_MAX];
+/* F7: the opponents that are add-on cars (NULL = a UG2 car): each gets its own engine bank
+   (audio_load_ai_addon_banks, bank 3..) and never one of the three UG2 banks */
+static const char *g_aiadd[CARSFX_AI_MAX];
+static const char *g_aiadd_bank[CARSFX_AI_MAX];
+void carsfx_ai_addon_cars(const char *const *cars, int n)
+{
+    memset(g_aiadd, 0, sizeof g_aiadd);
+    for (int k = 0; k < n && k < CARSFX_AI_MAX; k++) g_aiadd[k] = cars ? cars[k] : NULL;
+}
+int carsfx_ai_addon_banks(const char **cars)
+{
+    int n = 0;
+    for (int k = 0; k < CARSFX_AI_MAX; k++) if (g_aiadd_bank[k]) cars[n++] = g_aiadd_bank[k];
+    return n;
+}
 void carsfx_ai_engine_level(const int *level, int n)
 {
     memset(g_aielv, 0, sizeof g_aielv);
@@ -1420,7 +1435,7 @@ static void turbo_boost(AiFx *x, float rpm, float dt)
     if (x->t_boost == cap && !x->t_seq) { x->t_seq = 1; x->t_seqt = 0; }
     else if (x->t_boost != 40.0f && x->t_seq) x->t_seq = 0;
     x->t_frac = x->t_boost / 40.0f;
-    x->t_whine = ftol(x->t_frac * 32767.0f) * k_turbo_rec[x->t_rec][0] >> 15;
+    x->t_whine = ftol(x->t_frac * 32767.0f) * k_turbo_rec[audio_turbo_vrec(x->t_rec)][0] >> 15;
     if (x->t_seq) {
         x->t_seqt += dt;
         float s = x->t_seqt < 1.0f ? 0.0f : x->t_seqt < 3.0f ? (x->t_seqt - 1.0f) * 0.5f * 307.2f : 307.2f;
@@ -1451,7 +1466,7 @@ static void turbo_update(AiFx *x, AudioFxVoice *vw, AudioFxVoice *vb, int set, f
             x->t_st = 2;
             if (!x->t_bov) {                               /* 0x45ee70 */
                 x->t_var = x->t_frac > 0.75f ? (int)rng_int(2) + 2 : 1;
-                x->t_bvol = ftol((float)k_turbo_rec[x->t_rec][x->t_var == 1 ? 1 : 2] * x->t_frac);
+                x->t_bvol = ftol((float)k_turbo_rec[audio_turbo_vrec(x->t_rec)][x->t_var == 1 ? 1 : 2] * x->t_frac);
                 fx_start(vb, set, x->t_var, 0, 0, 1);
                 x->t_bov = 1;
                 ramp_init(&x->t_ramp, 1, 1, 1, 0);
@@ -2267,20 +2282,25 @@ static int slot_fresh(const int *pick, int cls)
    sound level +0x94 (CarPreSetup 0x4593b0; audio_row_engine_slot) */
 static int pick_banks(const int *rows, int n, int *carslot, int pick[3])
 {
-    int cls[CARSFX_AI_MAX], own[CARSFX_AI_MAX], present[3] = { 0, 0, 0 }, cnt = 0;
+    int cls[CARSFX_AI_MAX], own[CARSFX_AI_MAX], present[3] = { 0, 0, 0 }, cnt = 0, nall = n;
     pick[0] = pick[1] = pick[2] = -1;
-    for (int k = 0; k < n; k++) {
+    n = 0;
+    for (int k = 0; k < nall; k++) {
         int r = rows[k] < 0 || rows[k] > 32 ? 18 : rows[k];
         cls[k] = engine_class(r); own[k] = audio_row_engine_slot(r, g_aielv[k]); carslot[k] = -1;
-        present[cls[k]] = 1;
+        if (g_aiadd[k]) continue;                       /* F7: an add-on car has its own bank */
+        present[cls[k]] = 1; n++;
     }
-    for (int k = 0; k < n; k++) {                       /* each class keeps its first car's own bank */
+    if (!n) return 0;
+    for (int k = 0; k < nall; k++) {                    /* each class keeps its first car's own bank */
+        if (g_aiadd[k]) continue;
         int c = cls[k];
         if (pick[c] != -1 || !slot_ok(c, own[k]) || in_picks(pick, own[k])) continue;
         carslot[k] = own[k]; pick[c] = own[k];
         if (++cnt == 3 || cnt == n) goto done;
     }
-    for (int k = 0; k < n; k++) {                       /* a class with no usable own bank: one at random */
+    for (int k = 0; k < nall; k++) {                    /* a class with no usable own bank: one at random */
+        if (g_aiadd[k]) continue;
         int c = cls[k];
         if (pick[c] != -1) continue;
         int s = slot_fresh(pick, c);
@@ -2292,9 +2312,9 @@ static int pick_banks(const int *rows, int n, int *carslot, int pick[3])
         for (int tries = 0; tries < 3; tries++) {
             while (!present[c]) c = (c + 1) % 3;
             int k;
-            for (k = 0; k < n; k++) if (cls[k] == c && carslot[k] == -1) break;
+            for (k = 0; k < nall; k++) if (!g_aiadd[k] && cls[k] == c && carslot[k] == -1) break;
             c = (c + 1) % 3;
-            if (k == n) continue;
+            if (k == nall) continue;
             int s = own[k];
             if (!slot_ok(cls[k], s) || in_picks(pick, s)) s = slot_fresh(pick, cls[k]);
             pick[p] = s; carslot[k] = s; cnt++;
@@ -2302,8 +2322,8 @@ static int pick_banks(const int *rows, int n, int *carslot, int pick[3])
         }
     }
 done:
-    for (int k = 0, i = 0; k < n; k++) {                /* the rest share round robin */
-        if (carslot[k] != -1) continue;
+    for (int k = 0, i = 0; k < nall; k++) {             /* the rest share round robin */
+        if (carslot[k] != -1 || g_aiadd[k]) continue;
         for (int t = 0; t < 3 && !slot_ok(cls[k], pick[i]); t++) i = (i + 1) % 3;
         carslot[k] = pick[i];
         i = (i + 1) % 3;
@@ -2321,6 +2341,7 @@ int carsfx_race_begin(int mixmap, int streetx, int drift, const int *rows, int n
     g_nai = nai < 0 ? 0 : nai > CARSFX_AI_MAX ? CARSFX_AI_MAX : nai;
     g_naitb = 0; g_fxtime = 0;
     int carslot[CARSFX_AI_MAX], pick[3];
+    memset(g_aiadd_bank, 0, sizeof g_aiadd_bank);
     pick_banks(rows, g_nai, carslot, pick);
     int nb = 0;
     for (int i = 0; i < 3; i++) {
@@ -2336,6 +2357,11 @@ int carsfx_race_begin(int mixmap, int streetx, int drift, const int *rows, int n
         a->slot = carslot[k] >= 0 && carslot[k] < 43 ? carslot[k] : 0;
         a->bank = -1;
         for (int j = 0; j < nb; j++) if (bank_slot[j] == carslot[k]) a->bank = j;
+        if (g_aiadd[k]) {                               /* F7: its own bank, shared only with the same car */
+            int j = 0;
+            while (j < CARSFX_AI_MAX && g_aiadd_bank[j] && strcmp(g_aiadd_bank[j], g_aiadd[k])) j++;
+            if (j < CARSFX_AI_MAX && j < AUDIO_ADDON_AIBANKS) { g_aiadd_bank[j] = g_aiadd[k]; a->bank = 3 + j; }
+        }
         g_ndetune = (g_ndetune + 100) % 600;           /* 0x473ce0 */
         a->detune = g_ndetune - 300;
         /* the effects: the turbo record of the car's row at its turbo level
@@ -2349,11 +2375,15 @@ int carsfx_race_begin(int mixmap, int streetx, int drift, const int *rows, int n
         AiFx *x = &g_aifx[k];
         memset(x, 0, sizeof *x);
         x->t_rec = audio_row_turbo(rows[k], g_aiperf[k][0]);
+        if (g_aiadd[k]) {                               /* F7: its own game's turbo bank, or none */
+            char tp[512];
+            x->t_rec = addcar_turbo_path(g_aiadd[k], g_aiperf[k][0], tp, sizeof tp) ? audio_turbo_xid(tp) : -1;
+        }
         x->n_bank = g_aiperf[k][1] == 2 || g_aiperf[k][1] == 3;   /* 0x7ed1a0 index */
         x->k_bank = engine_class(rows[k] < 0 || rows[k] > 32 ? 18 : rows[k]) == 2;   /* 0x465b90 */
         x->t_set = -1;
         for (int j = 0; j < g_naitb; j++) if (g_aitb[j] == x->t_rec) x->t_set = j;
-        if (x->t_set < 0 && g_naitb < CARSFX_AI_MAX) { x->t_set = g_naitb; g_aitb[g_naitb++] = x->t_rec; }
+        if (x->t_set < 0 && x->t_rec >= 0 && g_naitb < CARSFX_AI_MAX) { x->t_set = g_naitb; g_aitb[g_naitb++] = x->t_rec; }
         x->s_var = 8 + (int)rng_int(2);
         g_stereo_n = (g_stereo_n + 1) % 6;
         x->s_on = g_stereo_n == 0;
@@ -2406,7 +2436,7 @@ static AiFx g_ptx;
 static Pos3D g_pt_p3;
 static void player_turbo(float dt, const CarSfxListener *L, float ref)
 {
-    if (!L->coll || !L->pturbo || L->ptrec < 0 || L->ptrec >= 15) {
+    if (!L->coll || !L->pturbo || L->ptrec < 0) {
         if (g_ptx.t_on) { fx_stop(FXP(0)); fx_stop(FXP(1)); memset(&g_ptx, 0, sizeof g_ptx); }
         return;
     }
@@ -3333,10 +3363,6 @@ static void player_swtn(float dt, const CarSfxListener *L, float ref)
                 x3 (0..0x400), azimuth (slot 3), drift flag, 0x1000 x3,
                 yaw deg, speed mph, 0, understeer, oversteer, rumble
                 terrain; update byte +0x6c ---- */
-static const char *const k_turbo_abk[15] = {
-    "TURBO_SML1_0", "TURBO_SML1_1", "TURBO_SML1_2", "TURBO_SML2_0", "TURBO_SML2_1", "TURBO_SML2_2",
-    "TURBO_MED_0", "TURBO_MED_1", "TURBO_MED_2", "TURBO_BIG_0", "TURBO_BIG_1", "TURBO_BIG_2",
-    "TURBO_TRUCK_0", "TURBO_TRUCK_1", "TURBO_TRUCK_2" };
 typedef struct {
     unsigned char *file; long flen;
     AeIns ins[AE_MAXINS];
@@ -3443,8 +3469,7 @@ static void ai_patch_begin(void)
     char path[640];
     player_skid_stop();                                 /* it may share an AI bank's program (freed below) */
     for (int j = 0; j < CARSFX_AI_MAX; j++) {
-        if (j >= g_naitb || g_aitb[j] < 0 || g_aitb[j] >= 15) { ap_free(&g_ap_turbo[j]); continue; }
-        snprintf(path, sizeof path, "%s/SOUND/TURBO/%s_MB.abk", g_aproot, k_turbo_abk[g_aitb[j]]);
+        if (j >= g_naitb || !audio_turbo_path(g_aitb[j], g_aproot, path, sizeof path)) { ap_free(&g_ap_turbo[j]); continue; }
         ap_load(&g_ap_turbo[j], path, "FX_TURBO", AFX_TURBO + j);
     }
     /* SetupLoadData 0x465830 (CARSFX_Nitrous, vt 0x78ac58, class 0x10030 in
@@ -3521,7 +3546,7 @@ static void ai_turbo_patch(int k, AiSnd *a, AiFx *x, const CarSfxListener *L, fl
             x->t_st = 2;
             if (!x->t_bov) {                               /* 0x45ee70 */
                 x->t_var = x->t_frac > 0.75f ? (int)rng_int(2) + 2 : 1;
-                x->t_bvol = ftol((float)k_turbo_rec[x->t_rec][x->t_var == 1 ? 1 : 2] * x->t_frac);
+                x->t_bvol = ftol((float)k_turbo_rec[audio_turbo_vrec(x->t_rec)][x->t_var == 1 ? 1 : 2] * x->t_frac);
                 unsigned char *m = ai_inst_start(b, p, AI_PV(k) + 2);
                 if (m) {
                     am(m, 0, x->t_var, 0, 5); am(m, 1, 0, 0, 0x7fff); am(m, 2, ftol(x->t_frac * 1024.0f), 0, 0x2000);
@@ -4331,7 +4356,7 @@ static void player_emitters(float dt, const CarSfxListener *L, float ref)
 #endif
 }
 
-int carsfx_player_car(const char *dataroot, int row)
+int carsfx_player_car(const char *dataroot, int row, const char *carname)
 {
     sw_free();                                          /* (shares CAR_Sputter's file) */
     free(g_sp.file); free(g_sp.mem);
@@ -4351,7 +4376,11 @@ int carsfx_player_car(const char *dataroot, int row)
         14000, 18000, 20000, 24500, 14500, 13750, 13000, 18500, 16000, 15000, 16000, 20000, 20000, 20000,
         24000, 24000, 22000, 16500, 20000, 16500, 17500, 17500, 19500, 22000, 18500, 18000, 17000, 17000, 18000 };
     char path[512];
-    snprintf(path, sizeof path, "%s/SOUND/ENGINE/SWTN_CAR_%02d_MB.abk", dataroot, audio_slot_file(slot));
+    int addon = carname && addcar_index(carname) >= 0, vscale = k_swtn_vol[slot];
+    if (addon) {                                        /* F7: its own game's bank, or none */
+        if (!addcar_swtn_path(carname, path, sizeof path)) { audio_load_swtn_bank("", &g_sp.loops); return 0; }
+        vscale = k_swtn_vol[0];                         /* (its game's volume is not decoded: UG2's slot 0) */
+    } else snprintf(path, sizeof path, "%s/SOUND/ENGINE/SWTN_CAR_%02d_MB.abk", dataroot, audio_slot_file(slot));
     int nclip = audio_load_swtn_bank(path, &g_sp.loops);
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
@@ -4366,7 +4395,8 @@ int carsfx_player_car(const char *dataroot, int row)
         int n = t > 0 && t + 4 < g_sp.flen ? ae_i(d + t) : 0;
         for (int k = 0; k < n && t + 16 + 12 * k <= g_sp.flen; k++) {
             long nm = ae_i(d + t + 8 + 12 * k);
-            if (nm > 0 && nm + 16 < g_sp.flen && !strcmp((const char *)d + nm + 4, "CAR_Sputter")) cls = ae_i(d + t + 4 + 12 * k);
+            /* (the name may end the file: compare its 12 bytes, not 16 -- SWTN_CAR_10 / 14 / MW's) */
+            if (nm > 0 && nm + 4 + 12 <= g_sp.flen && !memcmp(d + nm + 4, "CAR_Sputter", 12)) cls = ae_i(d + t + 4 + 12 * k);
         }
     }
     if (cls < 0 || cls + 0x60 > g_sp.flen) { printf("[sputter] %s: no CAR_Sputter\n", path); return 0; }
@@ -4382,7 +4412,7 @@ int carsfx_player_car(const char *dataroot, int row)
     g_sp.ins = g_sp_ins;
     g_sp.nins = ae_decode(d, g_sp.flen, code, g_sp_ins, AE_MAXINS);
     if (g_sp.nins > 0 && !ae_ops_ok(g_sp_ins, g_sp.nins, size)) g_sp.nins = -1;
-    g_sp.idx = audio_slot_file(slot); g_sp.vscale = k_swtn_vol[slot]; g_sp.row = row;   /* idx: record +8 */
+    g_sp.idx = audio_slot_file(slot); g_sp.vscale = vscale; g_sp.row = row;   /* idx: record +8 */
     g_sp.ok = g_sp.nins > 0;
     printf("[sputter] %s: CAR_Sputter %d instructions, %d players, %d samples (loops %x), vol %d\n",
            path, g_sp.nins, g_sp.nply, nclip, g_sp.loops, g_sp.vscale);

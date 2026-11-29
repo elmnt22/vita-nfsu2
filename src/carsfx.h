@@ -113,7 +113,7 @@ float carsfx_slot_rpm(int slot, int max);
    audio_set_player_engine_level gave, and its skid bank (0x465b90: the
    row's engine class + the race's drift flag) (inside audio_hold or
    before audio_init). Returns 1 when the patch loaded. */
-int  carsfx_player_car(const char *dataroot, int row);
+int  carsfx_player_car(const char *dataroot, int row, const char *carname);   /* carname: an add-on car takes its own game's banks */
 /* F0: a Carbon add-on car's two EE patches (CAR_ENG / CAR) and their sample banks; any other car
    frees them. Outside audio_hold. */
 void carsfx_player_ee(const char *carname);
@@ -129,6 +129,10 @@ void carsfx_ai_perf(const int *turbo_level, const int *nos_level, int n);
    3 / 2 / 1 with perf part 0x18 / 0x13 / 0xf fitted, else 0): each car's
    own engine slot is the 0x7f2230 record at row x 4 + level (the bank pick
    0x463f60 reads it). Call before carsfx_race_begin; NULL = all 0. */
+/* F7: which opponents are add-on cars (names, NULL = UG2), set before carsfx_race_begin;
+   after it, the distinct add-on cars in their bank order (bank 3 + i) */
+void carsfx_ai_addon_cars(const char *const *cars, int n);
+int carsfx_ai_addon_banks(const char **cars);
 void carsfx_ai_engine_level(const int *level, int n);
 /* A new race field:the mixmap for the race type (0x4869a0: drag DRG,
    URL race URL, drift DFT, else the default) and the AI racers' audio rows

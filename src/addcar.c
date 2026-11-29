@@ -933,6 +933,46 @@ int addcar_ee_path(const char *name, int layer, char *out, size_t cap)
     return 1;
 }
 
+#include "addcar_snd.h"
+static const AcSnd *snd_of(const char *name, int *game)
+{
+    int i = addcar_index(name);
+    if (i < 0) return NULL;
+    *game = addcar_game(i);
+    for (size_t k = 0; k < sizeof k_snd / sizeof *k_snd; k++) if (!strcmp(k_snd[k].name, name)) return &k_snd[k];
+    return NULL;
+}
+static int lvl4(int l) { return l < 0 ? 0 : l > 3 ? 3 : l; }
+int addcar_shift_path(const char *name, int level, char *out, size_t cap)
+{
+    int g; const AcSnd *s = snd_of(name, &g);
+    if (!s) return 0;
+    snprintf(out, cap, "%s/%s/SOUND/SHIFTING/%s.abk", AC_RAW, game_dir(g), s->shift[lvl4(level)]);
+    return 1;
+}
+int addcar_turbo_path(const char *name, int level, char *out, size_t cap)
+{
+    int g; const AcSnd *s = snd_of(name, &g);
+    if (!s || !s->turbo[lvl4(level)][0]) return 0;
+    snprintf(out, cap, "%s/%s/SOUND/TURBO/%s.abk", AC_RAW, game_dir(g), s->turbo[lvl4(level)]);
+    return 1;
+}
+int addcar_ai_spu_path(const char *name, char *out, size_t cap)
+{
+    int g; const AcSnd *s = snd_of(name, &g);
+    if (!s || s->spu < 0 || g != CC_GAME_MW) return 0;
+    snprintf(out, cap, "%s/mw/SOUND/ENGINE/CAR_%02d_ENG_MB_SPU.abk", AC_RAW, s->spu);
+    return 1;
+}
+int addcar_swtn_path(const char *name, char *out, size_t cap)
+{
+    int g; const AcSnd *s = snd_of(name, &g);
+    if (!s || s->swtn < 0) return 0;
+    if (g == CC_GAME_CARBON) snprintf(out, cap, "%s/carbon/SOUND/ENGINE/swtn_car_%02d_mb.abk", AC_RAW, s->swtn);
+    else snprintf(out, cap, "%s/mw/SOUND/ENGINE/SWTN_CAR_%02d_MB.abk", AC_RAW, s->swtn);
+    return 1;
+}
+
 /* ---- the car table ---- */
 static void put_str(unsigned char *r, int off, int cap, const char *s)
 {

@@ -239,6 +239,13 @@ int airace_quick(int n, int player_type, const unsigned char *player_built,
         o->id = 100 + i;
         snprintf(o->name, sizeof o->name, "%s", names[i]);
         o->type = pick_car(rng, airace_type_suv(player_type), plevel);
+#ifdef OPENUG2_SIM_PRE_H
+        {   /* test aid (simulator): OPENUG2_SIM_OPPCAR="NAME" = opponent 0's car (an add-on car by name) */
+            const char *e = getenv("OPENUG2_SIM_OPPCAR");
+            int a = e && !i ? addcar_index(e) : -1;
+            if (a >= 0 && ADDCAR_RETAIL_TYPES + a < g_ntypes) o->type = ADDCAR_RETAIL_TYPES + a;
+        }
+#endif
         snprintf(o->car, sizeof o->car, "%s", airace_type_name(o->type));
         o->skin = o->id - 0x62;
         /* 0x4fed00: the first skill whose cumulative chance covers r */

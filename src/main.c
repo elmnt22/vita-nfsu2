@@ -2693,7 +2693,7 @@ static void car_load_sounds(const char *dataroot, const char *carname) {
     }
     audio_load_shift_bank(dataroot, carname);
     audio_load_turbo_bank(dataroot, carname);
-    carsfx_player_car(dataroot, audio_car_row(carname));
+    carsfx_player_car(dataroot, audio_car_row(carname), carname);
     audio_hold(0);
     carsfx_player_ee(carname);   /* a Carbon add-on car's EE patches (their banks take audio_hold) */
     printf("engine sweeps: %d for %s (%.0f-%.0f rpm)\n", ns, carname,
@@ -6732,11 +6732,17 @@ static void rt_sound_begin(void)
     }
     carsfx_ai_perf(tlv, nlv, g_rt.n);
     carsfx_ai_engine_level(elv, g_rt.n);
+    const char *add[AIRACE_MAX];                        /* F7: the add-on opponents (their own banks) */
+    for (int k = 0; k < g_rt.n; k++) add[k] = addcar_index(g_rt.opp[k].car) >= 0 ? g_rt.opp[k].car : NULL;
+    carsfx_ai_addon_cars(add, g_rt.n);
     int mix = g_rt.rtype == AIRACE_DRAG ? 2 : g_rt.rtype == AIRACE_URL ? 3 : g_rt.drift ? 1 : 0;
     int nb = carsfx_race_begin(mix, g_rt.rtype == AIRACE_STREETX, g_rt.drift, rows, g_rt.n, slot);
     int tb[CARSFX_AI_MAX], ntb = carsfx_ai_turbo_banks(tb);
     audio_hold(1);
     int ok = audio_load_ai_banks(g_rt.dataroot, slot, nb);
+    const char *abank[CARSFX_AI_MAX];
+    int nab = carsfx_ai_addon_banks(abank);
+    ok += audio_load_ai_addon_banks(abank, nab); nb += nab;
     audio_load_ai_turbo_banks(g_rt.dataroot, tb, ntb);
     audio_hold(0);
     for (int k = 0; k < AIRACE_MAX; k++) nis_rev_init(&g_rt.arev[k]);
@@ -17852,7 +17858,7 @@ int main(int argc, char **argv) {
     audio_load_env_banks(dataroot);  LOAD_PUMP();
     audio_load_fe_banks(dataroot);  LOAD_PUMP();
     carsfx_init(dataroot);  LOAD_PUMP();
-    carsfx_player_car(dataroot, audio_car_row(carname));  LOAD_PUMP();
+    carsfx_player_car(dataroot, audio_car_row(carname), carname);  LOAD_PUMP();
 #ifdef OPENUG2_SIM_PRE_H
     if (getenv("OPENUG2_EE_SELFTEST"))   /* sim test aid: every add-on car's EE patches load and decode */
         for (int i = 0; i < addcar_count(); i++) carsfx_player_ee(addcar_name(i));

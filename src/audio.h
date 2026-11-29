@@ -244,6 +244,9 @@ int audio_car_row(const char *carname);
    audio_slot_file) into banks 0..n-1 (call inside audio_hold). Returns
    banks loaded. */
 int audio_load_ai_banks(const char *dataroot, const int *slot, int n);
+/* F7: the add-on opponents' own engine banks, bank numbers 3.. (carsfx_ai_addon_cars) */
+#define AUDIO_ADDON_AIBANKS 8   /* = CARSFX_AI_MAX: every add-on opponent can have its own */
+int audio_load_ai_addon_banks(const char *const *cars, int n);
 /* IG_GLOBAL/TRAFFIC_MB.abk clip 0 (FX_TRAFFIC). Before audio_init. */
 int audio_load_traffic_clip(const char *dataroot);
 /* The other cars' sample effects (carsfx.c sets them once a frame): AI
@@ -336,6 +339,11 @@ int audio_fx_loop(int set, int k);
    level 0..3 (0x7f2238 record +8 at row x 4 + level, 0x45eb30; the AI
    cars' own fitted level, MatchAICarPerformanceToPlayer 0x532010) */
 int audio_row_turbo(int row, int level);
+/* F7: turbo bank ids: 0..14 UG2's, 15.. an add-on car's own file (audio_turbo_xid registers a
+   path); the bank's path; the UG2 record whose volumes it plays at */
+int audio_turbo_xid(const char *path);
+int audio_turbo_path(int id, const char *dataroot, char *out, size_t cap);
+int audio_turbo_vrec(int id);
 /* One impact, strength 0..1 (from the car's sudden velocity change). */
 void audio_impact(float strength);
 

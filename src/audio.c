@@ -847,6 +847,18 @@ static void clip_free(Clip *c) { free(c->s); memset(c, 0, sizeof *c); }
  * reader as audio_load_engine_bank; entries without a data offset are false
  * "PT" matches inside audio data and are skipped. The TOC scan stops at the
  * first sample's data (MB_Stich_Collision's 94-entry TOC runs to +0xeb0). */
+static int s10a_decode(const unsigned char *d, long len, Clip *c, int max);
+/* F7: a Carbon bank (no BNKl, an S10A block): entry k = the running index k (= bank sound k + 1
+   of the BNKl banks; checked on the gear / turbo banks both games have) */
+static int s10a_pick(const unsigned char *d, long len, const int *want, int nwant, Clip *out) {
+    Clip tmp[32]; memset(tmp, 0, sizeof tmp);
+    s10a_decode(d, len, tmp, 32);
+    int loaded = 0;
+    for (int w = 0; w < nwant; w++)
+        if (want[w] >= 0 && want[w] < 32 && tmp[want[w]].s && !out[w].s) { out[w] = tmp[want[w]]; tmp[want[w]].s = NULL; loaded++; }
+    for (int i = 0; i < 32; i++) free(tmp[i].s);
+    return loaded;
+}
 static int abk_clips(const char *path, const int *want, int nwant, Clip *out) {
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
@@ -857,7 +869,10 @@ static int abk_clips(const char *path, const int *want, int nwant, Clip *out) {
     int loaded = 0, found = 0;
     long boff = len >= 0x40 && !memcmp(d, "ABKC", 4) ? (long)rd32(d + 0x18) : -1;
     long bsize = boff >= 0 ? (long)rd32(d + 0x24) : 0;
-    if (boff < 0 || boff + bsize > len || memcmp(d + boff, "BNKl", 4)) { free(d); return 0; }
+    if (boff < 0 || boff + bsize > len || memcmp(d + boff, "BNKl", 4)) {
+        int n = len >= 0x40 && !memcmp(d, "ABKC", 4) ? s10a_pick(d, len, want, nwant, out) : 0;
+        free(d); return n;
+    }
     long data0 = bsize;
     for (long p = boff; p < boff + bsize - 4 && p - boff < data0; p++) {
         if (memcmp(d + p, "PT\0\0", 4) != 0) continue;
@@ -901,7 +916,8 @@ int audio_load_shift_bank(const char *dataroot, const char *carname) {
     const char *bank = k_gear_bank[k_row_gear[car_audio_row(carname)][g_ptrans_want]];
     g_ptrans_lvl = g_ptrans_want;
     char path[512];
-    snprintf(path, sizeof path, "%s/SOUND/SHIFTING/%s.abk", dataroot, bank);
+    if (carname && addcar_shift_path(carname, g_ptrans_want, path, sizeof path)) bank = path;   /* F7: its own game's */
+    else snprintf(path, sizeof path, "%s/SOUND/SHIFTING/%s.abk", dataroot, bank);
     clip_free(&g_shift_clip[0]); clip_free(&g_shift_clip[1]);
     g_shift_pos = -1.0f;
     int n = abk_clip(path, 0, &g_shift_clip[0]) + abk_clip(path, 1, &g_shift_clip[1]);
@@ -994,6 +1010,36 @@ static const struct { const char *bank; float whine_vol, bov_vol; } k_turbo_bank
     { "TURBO_TRUCK_0",8500, 16500 }, { "TURBO_TRUCK_1",10500,24000 }, { "TURBO_TRUCK_2",7250, 18000 },
 };
 static float clip_at(const Clip *c, float pos);
+/* F7: turbo bank ids 0..14 = k_turbo_bank (UG2's files), 15.. = an add-on car's own bank file
+   (its game's SOUND/TURBO), registered by path for the session */
+#define XTURBO_MAX 24
+static char g_xturbo[XTURBO_MAX][160];
+int audio_turbo_xid(const char *path) {
+    if (!path || !path[0]) return -1;
+    for (int i = 0; i < XTURBO_MAX; i++) {
+        if (!g_xturbo[i][0]) { snprintf(g_xturbo[i], sizeof g_xturbo[i], "%s", path); return 15 + i; }
+        if (!strcmp(g_xturbo[i], path)) return 15 + i;
+    }
+    return -1;
+}
+int audio_turbo_path(int id, const char *dataroot, char *out, size_t cap) {
+    if (id >= 0 && id < 15) { snprintf(out, cap, "%s/SOUND/TURBO/%s_MB.abk", dataroot, k_turbo_bank[id].bank); return 1; }
+    if (id >= 15 && id < 15 + XTURBO_MAX && g_xturbo[id - 15][0]) { snprintf(out, cap, "%s", g_xturbo[id - 15]); return 1; }
+    return 0;
+}
+/* the UG2 record whose whine / blow-off volumes an id plays at: an add-on bank takes the UG2
+   bank of its size and stage (the MW / Carbon turbo volumes are not decoded) */
+int audio_turbo_vrec(int id) {
+    if (id >= 0 && id < 15) return id;
+    if (id < 15 || id >= 15 + XTURBO_MAX || !g_xturbo[id - 15][0]) return 0;
+    const char *p = strrchr(g_xturbo[id - 15], '/'); p = p ? p + 1 : g_xturbo[id - 15];
+    char u[64]; int n = 0;
+    for (; p[n] && n < 63; n++) u[n] = (char)toupper((unsigned char)p[n]);
+    u[n] = 0;
+    int base = strstr(u, "SML2") ? 3 : strstr(u, "SML") ? 0 : strstr(u, "BIG") || strstr(u, "LRG") ? 9 : 6;
+    const char *d = strstr(u, "_0_") ? "0" : strstr(u, "_1_") ? "1" : strstr(u, "_2_") ? "2" : "0";
+    return base + (*d - '0');
+}
 
 /* a looping clip: authored loop points when present, else the whole clip */
 static float loop_next(const Clip *c, float *pos, float step) {
@@ -1025,15 +1071,23 @@ static int g_pturbo_lvl, g_pnos_lvl, g_pturbo_row = -1, g_pnos_bank = -1;
 static char g_proot[512];
 static int turbo_load_row(const char *dataroot, int row);
 
+static char g_pturbo_car[32];   /* F7: an add-on player car (its own turbo banks), "" = UG2 */
+/* the turbo id the player's car plays at a turbo level (-1: an add-on car with no turbo sound there) */
+static int pturbo_id(int row, int level) {
+    if (!g_pturbo_car[0]) return k_row_turbo[row][turbo_lvl(level)];
+    char p[512];
+    return addcar_turbo_path(g_pturbo_car, turbo_lvl(level), p, sizeof p) ? audio_turbo_xid(p) : -1;
+}
 int audio_load_turbo_bank(const char *dataroot, const char *carname) {
+    snprintf(g_pturbo_car, sizeof g_pturbo_car, "%s", carname && addcar_index(carname) >= 0 ? carname : "");
     return turbo_load_row(dataroot, car_audio_row(carname));
 }
 static int turbo_load_row(const char *dataroot, int row) {
-    int t = k_row_turbo[row][turbo_lvl(g_pturbo_lvl)];
+    int t = pturbo_id(row, g_pturbo_lvl);
     if (dataroot != g_proot) snprintf(g_proot, sizeof g_proot, "%s", dataroot);
     g_pturbo_row = row;
     char path[512];
-    snprintf(path, sizeof path, "%s/SOUND/TURBO/%s_MB.abk", dataroot, k_turbo_bank[t].bank);
+    if (!audio_turbo_path(t, dataroot, path, sizeof path)) path[0] = 0;
     g_bov.c = NULL;   /* under audio_hold: nothing is mixing */
     clip_free(&g_turbo_whine);
     for (int i = 0; i < 3; i++) clip_free(&g_bov_clip[i]);
@@ -1043,7 +1097,8 @@ static int turbo_load_row(const char *dataroot, int row) {
     g_turbo_whine = c[0];
     for (int i = 0; i < 3; i++) g_bov_clip[i] = c[i + 1];
     g_pturbo_rec = n ? t : -1;
-    printf("turbo sounds: %s (row %d, turbo level %d), %d clips\n", k_turbo_bank[t].bank, row, turbo_lvl(g_pturbo_lvl), n);
+    printf("turbo sounds: %s (row %d, turbo level %d), %d clips\n", path[0] ? path : "none (no turbo sound)", row,
+           turbo_lvl(g_pturbo_lvl), n);
     return n;
 }
 
@@ -1214,7 +1269,7 @@ void audio_set_player_perf(int turbo_level, int nos_level) {
     g_pturbo_lvl = turbo_level; g_pnos_lvl = nos_level;
     if (!g_proot[0]) return;                     /* nothing loaded yet: the loaders read the levels */
     int b = nos_bank_of(nos_level);
-    int treload = tchg && g_pturbo_row >= 0 && k_row_turbo[g_pturbo_row][turbo_lvl(turbo_level)] != g_pturbo_rec;
+    int treload = tchg && g_pturbo_row >= 0 && pturbo_id(g_pturbo_row, turbo_level) != g_pturbo_rec;
     if (b == g_pnos_bank && !treload) return;
     audio_hold(1);
     if (b != g_pnos_bank) pnos_load(g_proot, b);
@@ -1251,7 +1306,7 @@ int audio_car_row(const char *carname) { return car_audio_row(carname); }
 /* an SPU engine bank: [0] idle, [1..3] accel L/M/H, [4..6] decel L/M/H
    (the layout audio_load_engine_bank reads) */
 typedef struct { Clip c[7]; int ok; } AiBank;
-static AiBank g_aibank[3];
+static AiBank g_aibank[3 + AUDIO_ADDON_AIBANKS];   /* 3.. = the add-on cars' own (audio_load_ai_addon_banks) */
 static Clip g_traffic_clip;
 /* audio thread: each voice's loop cursors, smoothed gain, filter state */
 typedef struct { float pos[7], gain, lp; } CarVoiceState;
@@ -1273,6 +1328,92 @@ int audio_load_ai_banks(const char *dataroot, const int *slot, int n) {
                audio_slot_file(slot[b]), got);
     }
     memset(g_cvs, 0, sizeof g_cvs);
+    return ok;
+}
+
+/* F7: an add-on car's own AI engine bank in the same 7-loop layout. MW has its own
+   CAR_xx_ENG_MB_SPU.abk (the car's stock engineaudio's AI bank). Carbon has no AI banks: its
+   loops come out of the car's own Gnsu20 sweeps (engine + exhaust layer), each loop a run of
+   whole engine cycles around the band's rpm, every cycle resampled to the run's mean period so
+   the loop holds one pitch and joins on a cycle boundary; the clip's rate is set so the mixer's
+   rpm / ENG_CENTER step plays it at its real rpm. Never a UG2 stand-in. */
+static int sweep_loop(const GinsuSweep *s, float rpm, Clip *out) {
+    memset(out, 0, sizeof *out);
+    if (!s->samples || s->n_grain < 8) return 0;
+    float r = rpm < s->rpm_min ? s->rpm_min : rpm > s->rpm_max ? s->rpm_max : rpm;
+    float c = gin_cyc(s, (double)gin_pos_at(s, r));
+    int ncyc = (int)lrintf(0.12f * r / 60.0f); if (ncyc < 3) ncyc = 3; if (ncyc > s->n_grain - 2) ncyc = s->n_grain - 2;
+    int c0 = (int)floorf(c) - ncyc / 2;
+    if (c0 < 0) c0 = 0; if (c0 + ncyc > s->n_grain) c0 = s->n_grain - ncyc;
+    uint32_t a = s->grain[c0], b = s->grain[c0 + ncyc];
+    if (b <= a + 16u * (uint32_t)ncyc || b > s->total_samples) return 0;
+    int P = (int)lrintf((float)(b - a) / (float)ncyc), n = P * ncyc;
+    out->s = (int16_t *)malloc(((size_t)n + 1) * 2);
+    if (!out->s) return 0;
+    for (int k = 0; k < ncyc; k++) {
+        double g0 = s->grain[c0 + k], g1 = s->grain[c0 + k + 1];
+        for (int i = 0; i < P; i++) {
+            double x = g0 + (g1 - g0) * (double)i / (double)P;
+            long j = (long)x; float f = (float)(x - (double)j);
+            out->s[k * P + i] = (int16_t)lrintf(gin_smp(s, j) * 32767.0f * (1.0f - f) + gin_smp(s, j + 1) * 32767.0f * f);
+        }
+    }
+    out->s[n] = out->s[0];
+    out->n = (uint32_t)n + 1; out->loop_start = 0; out->loop_end = (uint32_t)n;
+    /* the run plays at the rpm the sweep was at there; the mixer's step assumes `rpm` */
+    float at = gin_rpm_at(s, (float)(a + b) * 0.5f);
+    out->rate = (float)s->sample_rate * (at > 100.0f ? rpm / at : 1.0f);
+    return 1;
+}
+/* the second layer's loop added in, stretched to the first's length */
+static void loop_mix_in(Clip *dst, const Clip *src) {
+    if (!dst->s || !src->s || src->loop_end < 2) return;
+    uint32_t n = dst->loop_end;
+    for (uint32_t i = 0; i <= n; i++) {
+        float x = (float)i / (float)n * (float)src->loop_end;
+        uint32_t j = (uint32_t)x; float f = x - (float)j;
+        float v = src->s[j] + (j < src->loop_end ? (src->s[j + 1] - src->s[j]) * f : 0.0f);
+        float m = ((float)dst->s[i] + v) * 0.5f;
+        dst->s[i] = (int16_t)(m > 32767.0f ? 32767.0f : m < -32768.0f ? -32768.0f : m);
+    }
+}
+static int sweep_bank(const char *carname, AiBank *bk) {
+    GinsuSweep sw[2][2]; memset(sw, 0, sizeof sw);   /* [layer][accel, decel] */
+    char acl[512], dcl[512];
+    int layers = 0;
+    for (int L = 0; L < 2; L++)
+        if (addcar_engine_gin(carname, L, acl, dcl, sizeof acl) && gin_load(acl, &sw[L][0]) && gin_load(dcl, &sw[L][1])) layers |= 1 << L;
+    int got = 0;
+    if (layers & 1) {
+        static const float rpm[7] = { ENG_IDLE_RPM, 1500.0f, 4000.0f, 7000.0f, 1500.0f, 4000.0f, 7000.0f };
+        for (int k = 0; k < 7; k++) {
+            int d = k >= 4;
+            if (!sweep_loop(&sw[0][d], rpm[k], &bk->c[k])) continue;
+            got++;
+            if (layers & 2) { Clip x; if (sweep_loop(&sw[1][d], rpm[k], &x)) { loop_mix_in(&bk->c[k], &x); clip_free(&x); } }
+        }
+    }
+    for (int L = 0; L < 2; L++) { free_sweep(&sw[L][0]); free_sweep(&sw[L][1]); }
+    return got;
+}
+int audio_load_ai_addon_banks(const char *const *cars, int n) {
+    static const int want[7] = { 0, 1, 2, 3, 4, 5, 6 };
+    int ok = 0;
+    for (int b = 0; b < AUDIO_ADDON_AIBANKS; b++) {
+        AiBank *bk = &g_aibank[3 + b];
+        for (int k = 0; k < 7; k++) clip_free(&bk->c[k]);
+        bk->ok = 0;
+        if (b >= n || !cars[b]) continue;
+        char path[512];
+        int got;
+        const char *how;
+        if (addcar_ai_spu_path(cars[b], path, sizeof path)) { got = abk_clips(path, want, 7, bk->c); how = path; }
+        else { got = sweep_bank(cars[b], bk); how = "its own engine sweeps"; }
+        bk->ok = got == 7;
+        if (!bk->ok) for (int k = 0; k < 7; k++) clip_free(&bk->c[k]);
+        ok += bk->ok;
+        printf("car sounds: AI engine bank %d = add-on %s from %s (%d of 7 loops)\n", 3 + b, cars[b], how, got);
+    }
     return ok;
 }
 
@@ -1343,12 +1484,11 @@ int audio_load_ai_turbo_banks(const char *dataroot, const int *tbank, int n) {
     int ok = 0;
     for (int b = 0; b < 8; b++) {
         for (int k = 0; k < 8; k++) clip_free(&g_aiturbo[b].c[k]);
-        if (b >= n || tbank[b] < 0 || tbank[b] >= 15) continue;
         char path[512];
-        snprintf(path, sizeof path, "%s/SOUND/TURBO/%s_MB.abk", dataroot, k_turbo_bank[tbank[b]].bank);
+        if (b >= n || !audio_turbo_path(tbank[b], dataroot, path, sizeof path)) continue;
         int got = abk_bank(path, g_aiturbo[b].c, 8);   /* FX_TURBO's list: bank sounds 1..5 */
         ok += got > 0;
-        printf("car sounds: AI turbo bank %d = %s (%d sounds)\n", b, k_turbo_bank[tbank[b]].bank, got);
+        printf("car sounds: AI turbo bank %d = %s (%d sounds)\n", b, path, got);
     }
     for (int v = 0; v < AUDIO_FXVOICES; v++) g_fvs[v].live = 0;
     return ok;
@@ -1368,7 +1508,18 @@ static int abk_bank_sel(const char *path, Clip *out, int max, int want) {
     if (!d || fread(d, 1, (size_t)len, f) != (size_t)len) { fclose(f); free(d); return 0; }
     fclose(f);
     long boff = !memcmp(d, "ABKC", 4) ? (long)rd32(d + 0x18) : -1;
-    if (boff < 0 || boff + 0x18 > len || memcmp(d + boff, "BNKl", 4)) { free(d); return 0; }
+    if (boff < 0 || boff + 0x18 > len || memcmp(d + boff, "BNKl", 4)) {   /* F7: a Carbon S10A bank */
+        int n = 0;
+        if (boff >= 0 && max > 1) {
+            Clip tmp[32]; memset(tmp, 0, sizeof tmp);
+            s10a_decode(d, len, tmp, 32);
+            for (int i = 1; i < max && i <= 32; i++) {
+                if ((want < 0 || i == want) && tmp[i - 1].s) { out[i] = tmp[i - 1]; tmp[i - 1].s = NULL; n++; }
+            }
+            for (int i = 0; i < 32; i++) free(tmp[i].s);
+        }
+        free(d); return n;
+    }
     int cnt = d[boff + 6] | d[boff + 7] << 8, loaded = 0;
     for (int i = 0; i < cnt && i < max; i++) {
         long a = boff + 0x14 + 4 * i;
@@ -1490,19 +1641,13 @@ static void xas1_decode(const unsigned char *d, int16_t *out, uint32_t nsamp) {
     }
 }
 static uint32_t rd32be(const unsigned char *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
-
-static Clip g_ee_clip[2][16];
-int audio_load_ee_bank(int set, const unsigned char *d, long len) {
-    if (set != AFX_EEENG && set != AFX_EEEXH) return 0;
-    Clip *c = g_ee_clip[set - AFX_EEENG];
-    audio_hold(1);
-    for (int v = 0; v < AUDIO_FXVOICES; v++) if (g_fxvoice[v].set == set) { g_fxvoice[v].on = 0; g_fvs[v].live = 0; }
-    for (int i = 0; i < 16; i++) clip_free(&c[i]);
+/* the S10A sample block of a Carbon .abk: entry k -> c[k] (mono XAS v1); returns the count */
+static int s10a_decode(const unsigned char *d, long len, Clip *c, int max) {
     int got = 0;
     long b = -1;
     for (long i = 0x40; d && i + 12 <= len; i += 4) if (!memcmp(d + i, "S10A", 4)) { b = i; break; }
     int n = b >= 0 ? (int)rd32be(d + b + 8) : 0;
-    for (int k = 0; k < n && k < 16 && b + 16 + 4 * k <= len; k++) {
+    for (int k = 0; k < n && k < max && b + 16 + 4 * k <= len; k++) {
         long o = (long)rd32be(d + b + 12 + 4 * k);
         if (o <= 0 || b + o + 16 > len) continue;           /* 0xffffffff: an empty slot */
         const unsigned char *h = d + b + o;
@@ -1529,6 +1674,17 @@ int audio_load_ee_bank(int set, const unsigned char *d, long len) {
         c[k].loop_start = lp ? (ls < ns ? ls : 0) : 0; c[k].loop_end = lp ? ns : 0;
         got++;
     }
+    return got;
+}
+
+static Clip g_ee_clip[2][16];
+int audio_load_ee_bank(int set, const unsigned char *d, long len) {
+    if (set != AFX_EEENG && set != AFX_EEEXH) return 0;
+    Clip *c = g_ee_clip[set - AFX_EEENG];
+    audio_hold(1);
+    for (int v = 0; v < AUDIO_FXVOICES; v++) if (g_fxvoice[v].set == set) { g_fxvoice[v].on = 0; g_fvs[v].live = 0; }
+    for (int i = 0; i < 16; i++) clip_free(&c[i]);
+    int got = d ? s10a_decode(d, len, c, 16) : 0, n = got;
     audio_hold(0);
     unsigned kb = 0;
     for (int i = 0; i < 16; i++) kb += c[i].n * 2u / 1024;
@@ -1678,7 +1834,7 @@ static void car_voice_mix(int v, float *acc, float *side, int n) {
         step[0] = g_traffic_clip.rate / 44100.0f * pitch; nl = 1;
         lvl = 0.6f;
     } else {
-        if (bank > 2 || !g_aibank[bank].ok) return;
+        if (bank >= 3 + AUDIO_ADDON_AIBANKS || !g_aibank[bank].ok) return;
         const AiBank *b = &g_aibank[bank];
         float wb[3]; eng_band_weights(rpm, wb);
         float wi = (2200.0f - rpm) / 1200.0f;

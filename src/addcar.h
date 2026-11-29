@@ -43,6 +43,14 @@ typedef struct { const char *name; struct { AcHybL v; unsigned cap; int id; int 
 const AcHyb *addcar_hyb(const char *name);
 /* the EE patch file of layer 0 (engine, car_<id>_eng_mb_ee.abk) / 1 (exhaust, _exh_); 0 = none */
 int addcar_ee_path(const char *name, int layer, char *out, size_t cap);
+/* F7: the car's own game's banks: shift (SOUND/SHIFTING) by transmission level, turbo
+   (SOUND/TURBO, 0 = the car has no turbo sound at that level) by turbo level, and the MW AI
+   engine bank (CAR_xx_ENG_MB_SPU; 0 = none, Carbon has no AI banks). Full .abk paths. */
+int addcar_shift_path(const char *name, int level, char *out, size_t cap);
+int addcar_turbo_path(const char *name, int level, char *out, size_t cap);
+int addcar_ai_spu_path(const char *name, char *out, size_t cap);
+/* its own SWTN_CAR_nn (CAR_Sputter) bank; 0 = its game gives it none */
+int addcar_swtn_path(const char *name, char *out, size_t cap);
 
 /* F1: the car's own game's shared car materials (from its GLOBALB) as a UG2-layout TPK for
    n2_tpk_open / n2_tpk_decode, kept; NULL for a UG2 car or when the source GLOBALB is missing */
