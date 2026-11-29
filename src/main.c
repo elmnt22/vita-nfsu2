@@ -63,6 +63,7 @@
 #include "canyon.h"
 #include "xpcity.h"
 #include "addcar.h"
+#include "carconv.h"   /* CC_VERSION */
 static int n2_find_record(const unsigned char *g, long len, const char *name, unsigned char *out);
 #include "ai.h"
 #include "audio.h"
@@ -2784,9 +2785,11 @@ static void mod_catalog_cached(const char *dataroot, const char *car, const unsi
     char fp[1024];
     snprintf(fp, sizeof fp, "ux0:data/NFSU2/cache/mods_%s.bin", car ? car : "");
     FILE *f = car && car[0] ? fopen(fp, "rb") : NULL;
+    long want = clen;   /* an add-on car's converted model can change at the same length (carconv renames) */
+    if (car && addcar_index(car) >= 0) want ^= (long)CC_VERSION << 24;
     if (f) {
         char m[8]; long key = 0; int ok = fread(m, 8, 1, f) == 1 && !memcmp(m, MOD_CACHE_MAGIC, 8) &&
-                                       fread(&key, sizeof key, 1, f) == 1 && key == clen;
+                                       fread(&key, sizeof key, 1, f) == 1 && key == want;
         for (int p = 0; ok && p < N2_PART_COUNT; p++) {
             int n = -1;
             ok = fread(&n, sizeof n, 1, f) == 1 && n >= 0 && n <= 256 &&
@@ -2801,7 +2804,7 @@ static void mod_catalog_cached(const char *dataroot, const char *car, const unsi
     mkdir("ux0:data/NFSU2/cache", 0777);
     char tmp[1040]; snprintf(tmp, sizeof tmp, "%s.tmp", fp);
     if (!(f = fopen(tmp, "wb"))) return;
-    int ok = fwrite(MOD_CACHE_MAGIC, 8, 1, f) == 1 && fwrite(&clen, sizeof clen, 1, f) == 1;
+    int ok = fwrite(MOD_CACHE_MAGIC, 8, 1, f) == 1 && fwrite(&want, sizeof want, 1, f) == 1;
     for (int p = 0; ok && p < N2_PART_COUNT; p++)
         ok = fwrite(&menus[p].count, sizeof menus[p].count, 1, f) == 1 &&
              (!menus[p].count || fwrite(menus[p].options, sizeof menus[p].options[0],
@@ -3560,6 +3563,7 @@ static void kit_globalb_release(void) { g_kit_globalb_tried = 0; }
 /* the front end's trunk audio: the fitted components by the part database */
 static char g_kit_dataroot[600];
 static char g_kit_brake[48];   /* the player car's front brake model (car_sync_upgrades), "" its own */
+static char g_kit_car[32];     /* the car a kit is prepared for (its add-on shared materials) */
 static int kit_audio_model(uint32_t part, int paint, char *out, int cap) {
     return shop_part_model(g_kit_dataroot, part, paint, out, cap);
 }
@@ -3615,6 +3619,13 @@ static int prepare_body_kit(BodyKitCandidate *kit,
         for(int j=0;j<kit->ntextures;j++)if(kit->keys[j]==tk)seen=1;
         if(seen)continue;
         N2Tex t={0};int loaded=texdata && n2_load_car_tex_by_key(texdata,texlen,tk,&t);
+        if(!loaded && g_kit_car[0]) {   /* F1/F4: an add-on car's own game's shared car materials */
+            long xpl=0;const unsigned char *xp=addcar_global_pack(g_kit_car,&xpl);
+            if(xp) {
+                free(t.rgb);free(t.alpha);free(t.dxt);memset(&t,0,sizeof t);
+                loaded=n2_tpk_decode(xp,xpl,addcar_pack_tpk(xp,xpl),tk,&t) && t.rgb;
+            }
+        }
         if(!loaded) {   /* not in the car's pack: the shared CARS/TEXTURES.BIN */
             free(t.rgb);free(t.alpha);free(t.dxt);memset(&t,0,sizeof t);
             shared_cartex_load(dataroot);
@@ -18728,6 +18739,10 @@ int main(int argc, char **argv) {
     uint32_t ckeys[512]; int nck = ctdata ? n2_car_tex_keys(ctdata, ctlen, ckeys, 512) : 0;
     nck = skin_keys_add(carname, ckeys, nck, 512);
     if (nck < 512) ckeys[nck++] = N2_AUDIO_SKIN;   /* 0x631e20: the trunk audio's, CARS/TEXTURES.BIN */
+    {   /* F1/F4: an add-on boot car's own game's shared car materials, as prepare_car_switch_ */
+        long xpl = 0; const unsigned char *xp = addcar_global_pack(carname, &xpl);
+        if (xp) nck += n2_tpk_keys(xp, addcar_pack_tpk(xp, xpl), ckeys + nck, 512 - nck);
+    }
     uint32_t mapkey[128]; GLuint maptex[128]; char mapalpha[128], mapmode[128]; int nmap = 0;
     N2Scene car={0}; int ncar = 0; GpuMesh *cgm = NULL;
     int stock_wheel = -1;   /* representative of the complete stock wheel tier */
@@ -23353,6 +23368,7 @@ int main(int argc, char **argv) {
             snprintf(obrake,sizeof obrake,"%s",g_kit_brake);
             if(!error && (memcmp(&next,&carcfg,sizeof next) || strcmp(nbrake,g_kit_brake))) {
                 snprintf(g_kit_brake,sizeof g_kit_brake,"%s",nbrake);
+                snprintf(g_kit_car,sizeof g_kit_car,"%s",carname);
                 if(!prepare_body_kit(&kit,cdata,clen,ckeys,nck,&next,ctdata,ctlen,
                                      &car,mapkey,nmap,dataroot)) {
                     snprintf(g_kit_brake,sizeof g_kit_brake,"%s",obrake);

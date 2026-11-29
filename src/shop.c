@@ -1372,9 +1372,50 @@ static int part_to_buy(const Shop *s, const ShopPart *q) {
    apply (part_excluded: a UG1-list car drops its EXCLUDE_UG1 kits, a
    UG2-list car its EXCLUDE_UG2 kits and lights); parts we cannot fit stay
    listed but locked. */
+/* F4 (World Expansion: Cars): an add-on car is not in the part database. Its Body Shop lists only its
+   own kits, as UG2 lists a car's: the stock part, then each KITnn front / rear bumper and skirt and each
+   KITWnn wide body its converted model has (the menu n2 built from the geometry; MW whole-body kits are
+   KITWnn, carconv). Kits spread over levels 1..3 in kit order, wide bodies level 4, as UG2's records.
+   Spoilers, hoods, roofs, lights, mirrors, exhaust tips and carbon parts stay empty (= locked). */
+static void addcar_parts(Shop *s, int group, int slot, int row) {
+    if (slot < 0 || (group != G_FRONT_BUMPER && group != G_REAR_BUMPER && group != G_SKIRT && group != G_WIDE_BODY) ||
+        s->cf_mode) return;
+    const N2PartMenu *m = &s->menus[slot];
+    int nk = 0;
+    for (int i = 0; i < m->count; i++) if (m->options[i].value > 0 && m->options[i].value < 100) nk++;
+    if (!nk) return;
+    ShopPart *q = &s->parts[s->nparts++];
+    memset(q, 0, sizeof *q);
+    snprintf(q->name, sizeof q->name, "%s", group == G_WIDE_BODY ? "NO WIDEBODY" : "STOCK");
+    q->available = 1; q->ent = row;
+    int k = 0;
+    for (int i = 0; i < m->count && s->nparts < SHOP_MAX_PARTS; i++) {
+        int v = m->options[i].value;
+        if (v <= 0 || v >= 100) continue;
+        char nm[96];
+        if (group == G_WIDE_BODY) snprintf(nm, sizeof nm, "%s_KITW%02d_BODY", s->car, v - 1);
+        else snprintf(nm, sizeof nm, "%s_KIT%02d_%s", s->car, v - 1, group_name(group));
+        int lvl = group == G_WIDE_BODY ? 4 : 1 + k * 3 / nk;
+        k++;
+        uint32_t okey = own_key(slot, feng_hash(nm));
+        if (!part_open(s, row, lvl, okey)) continue;
+        q = &s->parts[s->nparts++];
+        memset(q, 0, sizeof *q);
+        snprintf(q->name, sizeof q->name, "%s %d", group == G_WIDE_BODY ? "WIDEBODY" : "KIT", k);
+        q->value = v; q->lvl = lvl; q->level = lvl > 3 ? 3 : lvl; q->ent = row; q->okey = okey; q->hash = feng_hash(nm);
+        q->price = q->level > 0 && row > 0 ? s->price[row][q->level - 1] : 0;
+        if (q->price < 0) q->price = 0;
+        q->available = 1;
+    }
+    int cur = s->fitted.parts[slot];
+    for (int i = 0; i < s->nparts; i++) if (s->parts[i].value == cur) s->part_sel = i;
+    s->part_scroll = (float)s->part_sel;
+    printf("shop: %s on %s (add-on car): %d parts from its own kits%c", group_name(group), s->car, s->nparts, 10);
+}
 static void build_parts(Shop *s, int group) {
     s->nparts = 0; s->part_sel = 0; s->part_group = group;
     int slot = group_slot(group), row = group_price_row(group);
+    if (addcar_index(s->car) >= 0) { addcar_parts(s, group, slot, row); return; }
     if (!s->db || !s->db_parts) return;
     static const char *const libs[] = { NULL, "SPOILER", "SPOILER_HATCH", "SPOILER_SUV", "EXHAUST", "ROOF",
                                         "MIRRORS_BODY", "MIRRORS_POST", "MIRRORS_SUV", "MIRRORS_HUMMER" };
@@ -3106,6 +3147,7 @@ static void parts_cursor(Shop *s, int step) {
 /* IsCarbonPartConverterAvailable 801711f4: slot 0x5d -> entity 0x55, 0x60 ->
    0x56, level 3, with GetPartUnlockFilter (2 in the crib: never) */
 static int cf_converter_ok(const Shop *s, int slot) {
+    if (addcar_index(s->car) >= 0) return 0;   /* F4: add-on cars: paint, rims and kits only */
     return (!s->career || (s->career & 4)) && calc_unlocked(s, slot == G_CF_KIT ? 0x55 : 0x56, 3);
 }
 /* GetPartsList's count of one Body Shop group (build_parts, carbon or not) */
@@ -3264,11 +3306,13 @@ static void car_shop_open(Shop *s, int cat) {
         /* Setup__23ChoosePaintShopCategory 801765e0: career "Purchase Setup" */
         scroller_set(&s->cat, s->career ? k_graphics_shop_career : k_graphics_shop, NELEM(k_graphics_shop));
         s->gfx_base = s->fitted;
+        if (addcar_index(s->car) >= 0) s->cat.locked[1] = s->cat.locked[2] = 1;   /* F4: no vinyls / decals on add-on cars */
     }
     if (s->screen == SC_SPECIALTIES) {
         scroller_set(&s->cat, k_special_shop, NELEM(k_special_shop));
         for (int i = 0; i < s->cat.n; i++)   /* Setup__18IceSelectionScreen: IceCategoryIsLocked each, Neon IsNeonCompletelyLocked */
-            s->cat.locked[i] = s->cat.e[i].group == 0x9e ? neon_all_locked(s) : spec_locked(s, s->cat.e[i].group);
+            s->cat.locked[i] = addcar_index(s->car) >= 0 ||   /* F4: add-on cars: paint, rims and kits only */
+                               (s->cat.e[i].group == 0x9e ? neon_all_locked(s) : spec_locked(s, s->cat.e[i].group));
         char lk[64] = ""; int o = 0;
         for (int i = 0; i < s->cat.n && o < 56; i++) o += snprintf(lk + o, sizeof lk - o, " %x%s", s->cat.e[i].group, s->cat.locked[i] ? "L" : "");
         printf("shop: specialties locks%s\n", lk);
@@ -10688,8 +10732,8 @@ static void shop_input_screen(Shop *s, int key) {
         if (key == SHOP_KEY_LEFT) scroller_move(&s->cat, -1);
         else if (key == SHOP_KEY_RIGHT) scroller_move(&s->cat, 1);
         else if (key == SHOP_KEY_OK && s->screen == SC_GRAPHICS && s->cat.sel == 0) paint_enter(s);
-        else if (key == SHOP_KEY_OK && s->screen == SC_GRAPHICS && s->cat.sel == 1) vlayer_enter(s);
-        else if (key == SHOP_KEY_OK && s->screen == SC_GRAPHICS && s->cat.sel == 2) dloc_enter(s);
+        else if (key == SHOP_KEY_OK && s->screen == SC_GRAPHICS && s->cat.sel == 1 && !s->cat.locked[1]) vlayer_enter(s);
+        else if (key == SHOP_KEY_OK && s->screen == SC_GRAPHICS && s->cat.sel == 2 && !s->cat.locked[2]) dloc_enter(s);
         else if (key == SHOP_KEY_OK && s->screen == SC_GRAPHICS && s->cat.sel == 3) gfx_install_ask(s);
         else if (key == SHOP_KEY_SQ && s->screen == SC_GRAPHICS) gfx_cancel_ask(s);
         else if (key == SHOP_KEY_BACK && s->screen == SC_GRAPHICS) gfx_back(s);

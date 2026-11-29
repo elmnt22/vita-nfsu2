@@ -289,6 +289,15 @@ static void conv_object(Buf *o, const uint8_t *p, size_t n)
     if (strcmp(g_src, g_dst) && !strncmp(nm, g_src, sl)) {
         snprintf(out_nm, sizeof out_nm, "%s%s", g_dst, nm + sl); g_st.renamed++;
     } else snprintf(out_nm, sizeof out_nm, "%s", nm);
+    {   /* a whole-body kit <CAR>_KITnn_BODY (nn >= 1; MW keeps its bumpers and skirts in the body) is what
+           UG2 calls a wide body: <CAR>_KITWnn_BODY replaces body, doors, bumpers and skirts (n2_wide_replaces) */
+        char *k = strstr(out_nm, "_KIT");
+        if (k && k[4] >= '0' && k[4] <= '9' && k[5] >= '0' && k[5] <= '9' && (k[4] != '0' || k[5] != '0') &&
+            !strncmp(k + 6, "_BODY", 5) && (k[11] == 0 || (k[11] == '_' && k[12] >= 'A' && k[12] <= 'E' && !k[13])) &&
+            strlen(out_nm) + 1 < sizeof out_nm) {
+            memmove(k + 5, k + 4, strlen(k + 4) + 1); k[4] = 'W'; g_st.renamed++;
+        }
+    }
     g_st.objects_out++;
     g_cur = nm;
     size_t obj = open_chunk(o, 0x80134010);

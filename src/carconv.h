@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define CC_VERSION 4   /* bumped whenever the converted output changes (2: collision hull <CAR>_CV, 3: no steering wheel, 4: stray parts) */
+#define CC_VERSION 5   /* bumped whenever the converted output changes (2: collision hull <CAR>_CV, 3: no steering wheel, 4: stray parts, 5: whole-body kits as KITWnn) */
 enum { CC_GAME_MW = 1, CC_GAME_CARBON = 2 };
 
 typedef struct {
