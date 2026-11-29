@@ -938,6 +938,7 @@ struct AiWorld {
     int   tele_oneway;         /* port: AiTrafficSetup.tele_oneway */
     int   tele_points;         /* +0x14 the route points with forward lanes */
     float go_in;               /* 0x5ef2e0: seconds to GO (the countdown), negative after */
+    int   xp_drag;             /* port: AiRaceSetup.xp_drag (GitHub #47) */
     AiRem rem;                 /* free roam's random encounters (aiencounter.c) */
 };
 /* 0x88f2be: a race route is loaded (route points' distances are race progress) */
@@ -2724,6 +2725,12 @@ typedef struct AiDriver {
 
 static const float LOOK_D[10] = { 22.8971996f, 22.8971996f, 24, 27.8999996f, 33, 39, 45.7999992f, 49.4000015f, 53.0999985f, 55.9000015f };
 static const ACurve LOOK = { 10, 0, 160, 0.0562499985f, LOOK_D };       /* 0x7e9d94 */
+/* GitHub #47 (user 11-29: "too slow and delayed", not 1:1 on purpose): the player's drag
+   lane changes -- a press plans afresh, the change runs 1.5x as steep, the car aims ~0.6 s
+   ahead and steers straight for it (the retail PID took 2+ s for a lane, this ~1 s). 0: retail's (ux0:data/NFSU2/dragslow.txt) */
+static int g_drag_quick = 1;
+static const float g_dq_look = 0.6f, g_dq_rate = 1.5f;   /* (sim 11-29: 0.45 s overshot 1-2.5 m, 0.8 s took 1.3 s) */
+void airacer_set_drag_quick(int on) { g_drag_quick = on != 0; }
 static const float LOOKC_M_D[2] = { 0.600000024f, 1.10000002f }, LOOKC_P_D[2] = { 1.29999995f, 1.10000002f };
 static const ACurve LOOKC_M = { 2, 0, 3, 0.333333343f, LOOKC_M_D };     /* 0x7e9de4 */
 static const ACurve LOOKC_P = { 2, 0, 3, 0.333333343f, LOOKC_P_D };     /* 0x7e9df8 */
@@ -2882,6 +2889,11 @@ static void driver_target(AiRacer *r)
         idx = (m == 3) ? 4 : 3;
         look = c->speed * LOOKK[idx];
         if (look < LOOKMIN[idx]) look = LOOKMIN[idx];
+    }
+    if (r->dctl && g_drag_quick) {   /* GitHub #47: the player's drag car aims ~0.6 s ahead, not ~1.5 s (g_drag_quick) */
+        float q = g_dq_look * c->absv;
+        if (q < 8.0f) q = 8.0f;
+        if (q < look) look = q;
     }
     float o[3];
     if (r->dplan.n < 1) {
@@ -3268,6 +3280,15 @@ static void driver_tick(AiRacer *r, float dt)
             }
             steer = apid_out(&d->sp);
             if (999.0f < apid_in(&d->sp, 2)) steer = 999.0f * steer;    /* 0x7838f0 / 0x7838f4 */
+            if (r->dctl && g_drag_quick && r->dplan.n > 0) {
+                /* GitHub #47: the player's drag car steers straight for its target (pure
+                   pursuit, 2.6 m wheelbase) -- the adaptive PID above took over a second
+                   to carry a lane change through */
+                float tx = d->tgt[0] - c->pos[0], ty = d->tgt[1] - c->pos[1];
+                float ld = sqrtf(tx * tx + ty * ty);
+                if (ld < 4.0f) ld = 4.0f;
+                steer = atanf(2.0f * 2.6f * sinf(-e1) / ld);
+            }
         }
         /* pinned against a slow car (or a resting object) for over 0.6 s:
            steer away from it */
@@ -3395,6 +3416,54 @@ static float fl_speed_at(const FList *L, int lane, float d)
    speed: the lane's speed a random few metres from the car (per skill,
    re-rolled every blob[0xad4] s), x the skill's scale, x the catch-up */
 static float offset_limit(const AiRacer *r);                           /* aiencounter.c, 0x40dc00 */
+/* port (GitHub #47, AiWorld.xp_drag): a World Expansion drag runs MW's drag
+   routes, whose bends UG2's drag AI never meets -- in a drag it has no speed
+   limit at all (lim 99999 below), so 8 of the 10 Rockport drags put cars
+   into the walls at 100-190 km/h. The speed the bends of the lane list
+   allow: each point's curvature over a ~25 m chord (a lane jog of a few
+   metres nets out), v^2 = XPD_LAT / k, reached from here at XPD_DEC. */
+#define XPD_LAT 9.0f   /* m/s^2 the bend allows */
+#define XPD_DEC 6.0f   /* m/s^2 the braking before it */
+static float xp_drag_bend_cap(const AiRacer *r)
+{
+    const AiNet *n = r->w->net;
+    const FList *L = &r->L;
+    if (L->n < 3) return 99999.0f;
+    float P[FL_MAX][2], D[FL_MAX];
+    int m = 0;
+    for (int i = 0; i < L->n && m < FL_MAX; i++) {
+        const FPoint *f = L->p[i];
+        if (m && f->dist - D[m - 1] < 1.0f) continue;   /* section joins repeat a point */
+        float o[3];
+        fp_point(n, f, o, f->dist, 0, -1);
+        P[m][0] = o[0]; P[m][1] = o[1]; D[m] = f->dist; m++;
+    }
+    float pp = D[0], lat;
+    fl_locate(n, L, r->car.pos, &pp, &lat, r->ls.lane);
+    float cap = 99999.0f;
+    /* the chord: the route line jitters 1-2 m point to point, which over
+       12 m reads as a 50 m bend; a bend longer than the chord keeps its
+       curvature */
+    float hc = 0.5f * r->car.absv;
+    if (hc < 30.0f) hc = 30.0f;
+    for (int i = 1; i + 1 < m; i++) {
+        int a = i - 1, b = i + 1;
+        while (a > 0 && D[i] - D[a] < hc) a--;
+        while (b < m - 1 && D[b] - D[i] < hc) b++;
+        if (D[i] - D[a] < 0.7f * hc || D[b] - D[i] < 0.7f * hc) continue;
+        float u[2] = { P[i][0] - P[a][0], P[i][1] - P[a][1] }, v[2] = { P[b][0] - P[i][0], P[b][1] - P[i][1] };
+        float lu = sqrtf(u[0] * u[0] + u[1] * u[1]), lv = sqrtf(v[0] * v[0] + v[1] * v[1]);
+        if (!(lu > 1.0f && lv > 1.0f)) continue;
+        float ang = fabsf(atan2f(u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1]));
+        float k = ang / (0.5f * (D[b] - D[a]));
+        if (!(k > 1e-4f)) continue;
+        float ahead = D[i] - pp;
+        if (ahead < 0) ahead = 0;
+        float vv = XPD_LAT / k + 2.0f * XPD_DEC * ahead;
+        if (vv < cap * cap) cap = sqrtf(vv);
+    }
+    return cap;
+}
 static int racer_rank(const AiRacer *r);                                /* RacingCar +0xa */
 static void goal_speed(AiRacer *r)
 {
@@ -3487,6 +3556,17 @@ static void goal_speed(AiRacer *r)
     }
     if (!(spd < 1e9f)) spd = 1e9f;                                      /* vt+0x4c 0x40ddd0 */
     if (cap < spd) spd = cap;
+    if (w->xp_drag && r->in_race && r->rpt && !r->dctl) {             /* port (GitHub #47): MW's bends */
+        float bc = xp_drag_bend_cap(r);
+        if (bc < spd) spd = bc;
+        static int lg = -1; static float lt[24];
+        if (lg < 0) lg = getenv("OPENUG2_XPD_LOG") != NULL;
+        if (lg && r->index >= 0 && r->index < 24 && w->time - lt[r->index] > 0.5f && bc < 99999.0f) {
+            lt[r->index] = w->time;
+            printf("xpd %d t %.1f at (%.0f,%.0f) v %.0f cap %.0f km/h\n", r->index, w->time, r->car.pos[0], r->car.pos[1],
+                   r->car.absv * 3.6f, bc * 3.6f);
+        }
+    }
     driver_setspeed(r->drv, spd, x, y, go);
 }
 /* 0x420a60: five waypoints straight ahead over `dist` (no road yet) */
@@ -5712,6 +5792,7 @@ void aiworld_setup(AiWorld *w, const AiRaceSetup *s)
     w->sprint = s->sprint; w->humans = s->humans; w->catchup_weight = s->catchup_weight;
     w->event = s->event;
     w->reversed = s->reversed;
+    w->xp_drag = s->drag && s->xp_drag;
 }
 void aiworld_frame(AiWorld *w, float time, int race_state, int race_active, float race_start)
 {

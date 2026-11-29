@@ -7114,6 +7114,7 @@ static int rt_test_laps(int laps) {
     if (t > 0 && laps > 1 && laps != t) { printf("test laps: %d instead of %d%c", t, laps, 10); return t; }
     return laps;
 }
+static int g_rt_xp_drag;   /* AiRaceSetup.xp_drag of the race running (GitHub #47) */
 static int rt_start_ai(const char *routes_path, const char *paths_path, const char *trackpos_path,
                        int ev, int circuit, int klass, int suv, const int *skill, int laps)
 {
@@ -7165,6 +7166,14 @@ static int rt_start_ai(const char *routes_path, const char *paths_path, const ch
     su.reversed = g_rt_reverse;
     su.drift = g_rt.drift;
     su.drag = g_rt.drag;                    /* 0x89e7d8 */
+    {   /* a World Expansion drag (ROUTESL2RA / ROUTESL5RA): airacer.h xp_drag */
+        const char *rd = routes_path ? strstr(routes_path, "ROUTES") : NULL;
+        char st[16] = "STREAM";
+        if (rd && strlen(rd) >= 10) { memcpy(st + 6, rd + 6, 4); st[10] = 0; } else rd = NULL;
+        su.xp_drag = g_rt.drag && rd && xpcity_is_city(st);
+        g_rt_xp_drag = su.xp_drag;
+        if (su.xp_drag) printf("race: World Expansion drag: the AI brakes for bends and stops after the finish%c", 10);
+    }
     su.streetx = g_rt.rtype == AIRACE_STREETX;   /* 0x89e7e3 */
     {
         int pclass = g_n2rec_ok ? perf_class(perf_rating(g_n2rec)) : 3;
@@ -12636,6 +12645,10 @@ static void rt_step_batch(RtStepBatch *b)
 static void rt_drag_crash(int me, float j, const char *what) {
     if (me < 0 || me > g_rt.n) return;
     int k = me == g_rt.n ? 0 : me + 1;
+    /* port (GitHub #47): a World Expansion drag's route ends at the line
+       (retail's run on past it), so a finished car braking into the road's
+       next bend is no crash -- its result is in */
+    if (g_rt_xp_drag && g_rt.ent[k].place > 0) return;
     N2State ms;
     n2sim_state(me == g_rt.n ? g_n2 : g_rt.car[me].s, &ms);
     if (j > 40.0f) j = 40.0f;                                   /* 0x7a1858 */
@@ -12644,7 +12657,9 @@ static void rt_drag_crash(int me, float j, const char *what) {
     if (as->c) acid_damage_visible(as->c, 1);
     if (!g_rt.totalled[k]) {
         g_rt.totalled[k] = 1;
-        printf("race: %s totalled (%s, impulse %.1f, up %.2f)%c", k ? g_rt.opp[k - 1].name : "player", what, j, ms.rot[8], 10);
+        printf("race: %s totalled (%s, impulse %.1f, up %.2f) at (%.0f, %.0f, %.1f) %.0f km/h%c", k ? g_rt.opp[k - 1].name : "player",
+               what, j, ms.rot[8], ms.pos[0], ms.pos[1], ms.pos[2],
+               sqrtf(ms.vel[0] * ms.vel[0] + ms.vel[1] * ms.vel[1]) * 3.6f, 10);
     }
 }
 static int rt_tick(int racing, float player_half_len, float player_half_wid)
@@ -12773,6 +12788,12 @@ static int rt_tick(int racing, float player_half_len, float player_half_wid)
         /* the DragController (0x4299c0) on the player's car: the AI steers
            along the lane the lane-change buttons pick (0x4102b0) */
         if (!g_rt.pdrag) {
+            {   /* GitHub #47: quick lane changes unless ux0:data/NFSU2/dragslow.txt */
+                FILE *sf = fopen("ux0:data/NFSU2/dragslow.txt", "rb");
+                airacer_set_drag_quick(!sf);
+                if (sf) fclose(sf);
+                printf("drag race: lane changes %s%c", sf ? "retail (dragslow.txt)" : "quick", 10);
+            }
             g_rt.pdrag = airacer_new_drag_player(g_rt.w, 0, g_n2, g_rt.psuv, player_half_wid);
             if (g_rt.pdrag) { airacer_set_racer(g_rt.pdrag, 0, 1); printf("drag race: player DragController on the car%c", 10); }
         }
@@ -12794,6 +12815,19 @@ static int rt_tick(int racing, float player_half_len, float player_half_wid)
             N2Controls dc;
             airacer_frame(g_rt.pdrag, wdt, &dc);
             if (cap_now) { airacer_drag_why(g_rt.pdrag, why0, sizeof why0); cap_now = 0; }
+            {   /* the press's response: the car's offset from the lane planned, every 0.1 s for 1.2 s */
+                static int tr_t0 = -1000, tr_n;
+                static float tr[12], tg[12], ts[12];
+                if (g_rt.ticks == pt0) { tr_t0 = pt0; tr_n = 0; }
+                int dt_ = g_rt.ticks - tr_t0;
+                if (tr_n < 12 && dt_ > 0 && dt_ % 6 == 0) { ts[tr_n] = (float)(short)g_n2_dsteer * (360.0f / 65536.0f); tg[tr_n] = airacer_drag_lat(g_rt.pdrag, 1); tr[tr_n++] = airacer_drag_lat(g_rt.pdrag, 0); }
+                if (tr_n == 12) {
+                    printf("drag lane response (m off the lane, 0.1 s steps):");
+                    for (int k = 0; k < 12; k++) printf(" %.2f/%.2f/%.1f", tr[k], tg[k], ts[k]);
+                    printf("%c", 10);
+                    tr_n = 13;
+                }
+            }
             if (pend >= 0 && g_rt.ticks - pt0 == 36) {
                 int l1 = airacer_drag_lane_now(g_rt.pdrag);
                 char why1[256];

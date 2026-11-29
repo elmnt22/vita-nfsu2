@@ -1079,8 +1079,46 @@ static int paths_bin(const DPolys *S, int ev_id, int closed, Buf *part, uint8_t 
 #define PT_ROUTE (0x800u | 0x1000u | 0x40000u | (0x3Fu << 19))
 #define EV_SEC_FLAGS 0x7FF141u
 #define EV_HALF_W 5.0
-static int routes_bin(const DPolys *S, int closed, uint8_t **out, size_t *outn)   /* its file's bytes (malloc'd) */
+/* GitHub #47 (11-29): a drag's AI and the player steer between the traffic lanes 2..5 (left
+   to right, as retail's Routes42xxF: section flags +0x82.., point lane fractions +0x22..);
+   this file had none, so nobody could change lane. The road's traffic lanes from the lane
+   graph at each point. The route runs on the innermost lane of its way: that is lane 4, the
+   two left of it (across the median: MW's drags use the whole road, Rockport's drag roads
+   are two lanes each way) 3 and 2, the next right 5. A lane is the section's when half its
+   points have it; a point without it has it 3.6 m on from its neighbour lane.
+   *nlanes: the lanes the sections give, summed */
+#define DRAG_SPACING 3.6
+static int drag_offsets(const G *g, const Grid *gr, D3 p, const double dv[2], NLs *nl, double *o)   /* the lanes' mask (1 << 0..3: 2..5) */
 {
+    o[0] = -2 * DRAG_SPACING; o[1] = -DRAG_SPACING; o[2] = 0; o[3] = DRAG_SPACING;
+    if (!near_lanes(g, gr, p, 8.0, dv, nl) || !nl->n) return 4;
+    int b = 0; for (int j = 1; j < nl->n; j++) if (nl->v[j].d < nl->v[b].d) b = j;
+    if (nl->v[b].d > 6.0) return 4;   /* (near_lanes widens its search when it finds none) */
+    const Lane *L = &g->l[nl->v[b].li];
+    int kb = 0; double bd = 1e30;
+    for (int k = 0; k < L->pts.n; k++) { double d = hypot(L->pts.p[k].x - p.x, L->pts.p[k].y - p.y); if (d < bd) { bd = d; kb = k; } }
+    int end = L->pts.n > 1 && kb * 2 >= L->pts.n - 1, n = end ? L->nb : L->na;
+    const float *src = end ? L->ob : L->oa;
+    int at = -1;
+    for (int i = 0; i < n; i++) if (at < 0 || fabs(src[i]) < fabs(src[at])) at = i;
+    if (at < 0) return 4;
+    int mask = 4;
+    for (int s = 3; s < 4; s++) {   /* outward from 4, each lane next to the one before (a wide median: no lane across it) */
+        int i = at + s - 2;
+        if (i < 0 || i >= n || src[i] - src[i - 1] > 6.5) break;
+        o[s] = src[i] - src[at]; mask |= 1 << s;
+    }
+    for (int s = 1; s >= 0; s--) {
+        int i = at + s - 2;
+        if (i < 0 || i >= n || src[i + 1] - src[i] > 6.5) break;
+        o[s] = src[i] - src[at]; mask |= 1 << s;
+    }
+    return mask;
+}
+static int routes_bin(const DPolys *S, int closed, uint8_t **out, size_t *outn, const G *g, const Grid *gr, int drag, int *nlanes)   /* its file's bytes (malloc'd) */
+{
+    NLs nl = {0};
+    double (*doff)[4] = NULL; int *dcnt = NULL;
     int n = S->n, nlk = 0;
     double lap = 0;
     double **pr = calloc((size_t)(n ? n : 1), sizeof *pr);
@@ -1111,12 +1149,36 @@ static int routes_bin(const DPolys *S, int closed, uint8_t **out, size_t *outn) 
         const DPoly *P = &S->v[si]; int sid = si + 1;
         uint8_t *r = buf_grow(&b, 0x8c + 0x38 * (size_t)P->n);
         if (!r) { ok = 0; break; }
+        int dm = 0;   /* a drag: the section's lanes (1 << 0..3: lanes 2..5) */
+        if (drag) {
+            double (*nd)[4] = realloc(doff, (size_t)P->n * sizeof *nd); int *nc = realloc(dcnt, (size_t)P->n * sizeof *nc);
+            if (nd) doff = nd;
+            if (nc) dcnt = nc;
+            if (!nd || !nc) { ok = 0; break; }
+            int have[4] = {0};
+            for (int k = 0; k < P->n; k++) {
+                double dv[2];
+                if (k + 1 < P->n) dunit(P->p[k], P->p[k + 1], dv); else dunit(P->p[k - 1], P->p[k], dv);
+                dcnt[k] = drag_offsets(g, gr, P->p[k], dv, &nl, doff[k]);
+                for (int s = 0; s < 4; s++) have[s] += (dcnt[k] >> s) & 1;
+            }
+            dm = 4;
+            for (int s = 0; s < 4; s++) if (2 * have[s] >= P->n) dm |= 1 << s;
+            if ((dm & 1) && !(dm & 2)) dm &= ~1;   /* (lane changes step through the lanes between) */
+            for (int k = 0; k < P->n; k++) {   /* a point's missing lane: from its neighbour, outward from 4 */
+                if (!((dcnt[k] >> 1) & 1)) doff[k][1] = doff[k][2] - DRAG_SPACING;
+                if (!((dcnt[k] >> 0) & 1)) doff[k][0] = doff[k][1] - DRAG_SPACING;
+                if (!((dcnt[k] >> 3) & 1)) doff[k][3] = doff[k][2] + DRAG_SPACING;
+            }
+            for (int s = 0; s < 4; s++) if ((dm >> s) & 1) { r[0x82 + 2 + s] = 1; (*nlanes)++; }
+        }
         pu16(r + 0x0a, (unsigned)sid); pu16(r + 0x34, (unsigned)P->n);
         pf32(r + 0x38, lap ? fmod(pr[si][0], lap) : 0);
         pf32(r + 0x3c, si + 1 < n || !closed ? pr[si][P->n - 1] : lap);
         double x0 = P->p[0].x, y0 = P->p[0].y, x1 = x0, y1 = y0;
         for (int q = 0; q < P->n; q++) { x0 = fmin(x0, P->p[q].x); y0 = fmin(y0, P->p[q].y); x1 = fmax(x1, P->p[q].x); y1 = fmax(y1, P->p[q].y); }
-        pf32(r + 0x60, x0 - EV_HALF_W); pf32(r + 0x64, y0 - EV_HALF_W); pf32(r + 0x68, x1 + EV_HALF_W); pf32(r + 0x6c, y1 + EV_HALF_W);
+        double hw = EV_HALF_W + (dm ? 3 * DRAG_SPACING + 8 : 0);
+        pf32(r + 0x60, x0 - hw); pf32(r + 0x64, y0 - hw); pf32(r + 0x68, x1 + hw); pf32(r + 0x6c, y1 + hw);
         pu32(r + 0x70, EV_SEC_FLAGS);
         for (int k = 0; k < P->n; k++) {
             uint8_t *q = r + 0x8c + 0x38 * (size_t)k;
@@ -1129,7 +1191,26 @@ static int routes_bin(const DPolys *S, int closed, uint8_t **out, size_t *outn) 
             double s256 = seg * 256; pu16(q + 0x10, s256 >= 65535 ? 65535u : (unsigned)(int)s256);
             double z8 = pyround(p.z * 8); if (z8 < -32768) z8 = -32768; if (z8 > 32767) z8 = 32767;
             pu16(q + 0x12, (unsigned)(int)z8 & 0xffff);
-            pu16(q + 0x14, (unsigned)(int)(EV_HALF_W * 256)); pu16(q + 0x16, (unsigned)(int)(EV_HALF_W * 256));
+            double wl = EV_HALF_W, wr = EV_HALF_W;
+            if (dm) {   /* the road edges past the outer lanes; the fractions are of the wider side (pt_laneoff) */
+                for (int s = 0; s < 4; s++) if ((dm >> s) & 1) {
+                    if (-doff[k][s] + 2.5 > wl) wl = -doff[k][s] + 2.5;
+                    if (doff[k][s] + 2.5 > wr) wr = doff[k][s] + 2.5;
+                }
+                if (wl > 120) wl = 120;
+                if (wr > 120) wr = 120;
+            }
+            pu16(q + 0x14, (unsigned)(int)(wl * 256)); pu16(q + 0x16, (unsigned)(int)(wr * 256));
+            if (dm) {
+                double W = wr > wl ? wr : wl;
+                for (int s = 0; s < 4; s++) {
+                    if (!((dm >> s) & 1)) { q[0x22 + 2 + s] = 0xff; continue; }
+                    double f = pyround(doff[k][s] / W * 128); if (f > 127) f = 127; if (f < -127) f = -127;
+                    q[0x22 + 2 + s] = (uint8_t)(int8_t)(int)f;
+                    q[0x2c + 2 + s] = 60;
+                }
+                for (int j = 6; j < 10; j++) q[0x22 + j] = 0xff;
+            }
             pu16(q + 0x18, (unsigned)(int)pyround(dv[0] * 32767) & 0xffff); pu16(q + 0x1a, (unsigned)(int)pyround(dv[1] * 32767) & 0xffff);
             int l0 = -1, l1 = -1;
             for (int j = 0; j < nlk; j++) if (lk[j].ss == sid && lk[j].sp == k) { if (l0 < 0) l0 = j; else if (l1 < 0) l1 = j; }
@@ -1149,7 +1230,7 @@ static int routes_bin(const DPolys *S, int closed, uint8_t **out, size_t *outn) 
         }
     }
     if (ok) { *out = b.b; *outn = b.n; } else free(b.b);
-    free(lk);
+    free(lk); free(nl.v); free(doff); free(dcnt);
     for (int s = 0; s < n; s++) free(pr[s]);
     free(pr);
     return ok;
@@ -1768,7 +1849,9 @@ int xp_events(const char *gameplay_bin, const char *raw_companion, const char *r
         if (!m->part) { free(ch); goto done; }
         memcpy(m->part, part.b, part.n);
         (void)p;
-        if (!routes_bin(&S, closed, &m->rt, &m->rtlen)) { free(ch); rc = XP_ERR_MEMORY; goto done; }   /* written with its Paths file (write_allrec) */
+        int dlanes = 0;
+        if (!routes_bin(&S, closed, &m->rt, &m->rtlen, &g, &grid, r->type == RT_DRAG && !getenv("OPENUG2_XP_NODRAGLANES"), &dlanes)) { free(ch); rc = XP_ERR_MEMORY; goto done; }   /* written with its Paths file (write_allrec) */
+        (void)dlanes;
         tw += ev_now() - tq;
         if (game == XP_GAME_CARBON && !mr_race(&mr, r, &m->mr, &m->nmr, &mr_fail)) { free(ch); rc = XP_ERR_MEMORY; goto done; }
         snprintf(m->name, sizeof m->name, "%s", r->name); m->id = ev; m->type = r->type; m->closed = r->closed; m->mode = r->mode; m->tlim = r->tlim; memcpy(m->gates, r->gates, sizeof m->gates); m->len = (int)pyround(L); m->partlen = part.n;
