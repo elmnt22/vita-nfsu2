@@ -41,7 +41,29 @@ typedef struct {
 /* l[k].id: the collection's +0x124 (its car_<id>_{eng,exh}_mb_ee.abk); ee: its +0x28..+0xb0 ints */
 typedef struct { const char *name; struct { AcHybL v; unsigned cap; int id; int ee[35]; } l[2]; } AcHyb;
 const AcHyb *addcar_hyb(const char *name);
-/* the EE patch file of layer 0 (engine, car_<id>_eng_mb_ee.abk) / 1 (exhaust, _exh_); 0 = none */
+/* H5: an MW car's engineaudio fields read by SFXCTL_HybridMotor (speed.exe 1.3 UpdateParams 0x4C5900,
+   UpdateDualMixEng 0x4BD650, SetupSFX 0x4B4B60); addcar_mwhyb.h. NULL for a UG2 or Carbon car. */
+typedef struct {
+    float al, as, gl, gs;        /* AEMSMix_L/S_RPM, GINSUMix_L/S_RPM */
+    float dal, das, dgl, dgs;    /* DECEL_AEMSMix_L/S_RPM, DECEL_GINSUMix_L/S_RPM */
+    float negs;                  /* Ginsu_ACL_Neg_S_RPM */
+    float adt, ddt;              /* AccelDeltaRPMThreshold, DecelDeltaRPMThreshold */
+    float fin, fout;             /* GINSU_DECEL_FADE_IN / _OUT */
+    float minr, maxr;            /* MinRPM, MaxRPM (m_GinsuScaledRPM) */
+    unsigned dmin, dmax;         /* GINSU_Decel_MinRPM / MaxRPM */
+    unsigned aemsv, daemsv, gav, gdv;   /* AEMSVol, DECEL_AEMSVol, GINSUAccelVol, GinsuDecelVol */
+    unsigned lpf;                /* GINSU_LowPassCutoff */
+    unsigned carid;              /* CarID: its CAR_<id>_ENG_MB_EE.abk (Csis::CAR car_class) */
+} AcMwHybV;
+typedef struct { const char *name; AcMwHybV v; } AcMwHyb;
+const AcMwHyb *addcar_mwhyb(const char *name);
+/* H5: a turbo bank's turbosfx collection (MW / Carbon CARSFX_Turbo; addcar_tsfx.h), by its file
+   path (.../mw/SOUND/TURBO/<stem>.abk or .../carbon/...); NULL = not an add-on bank */
+typedef struct AcTsfx { int carbon; const char *stem; int spool; float charge; int bov1, bov2; float leak; } AcTsfx;
+const AcTsfx *addcar_tsfx(const char *path);
+/* the EE patch file of layer 0 (engine, car_<id>_eng_mb_ee.abk) / 1 (exhaust, _exh_); 0 = none.
+   H5: an MW car: layer 0 = its CAR_<CarID>_ENG_MB_EE.abk (CARSFX_DualGinsuEng::SetupLoadData's
+   BankName_mainRAM), no layer 1 */
 int addcar_ee_path(const char *name, int layer, char *out, size_t cap);
 /* F7: the car's own game's banks: shift (SOUND/SHIFTING) by transmission level, turbo
    (SOUND/TURBO, 0 = the car has no turbo sound at that level) by turbo level, and the MW AI

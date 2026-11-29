@@ -95,6 +95,7 @@ typedef struct {
     Ginsu20State gin;               /* native Gnsu20 sweeps (preferred) */
     Ginsu20State gin2;              /* a Carbon car's exhaust layer (has_gin_data 0 = none) */
     const void *hyb;                /* its AcHyb (addcar.h): the 4-voice mix, NULL = the UG2 mix */
+    const void *mwhyb;              /* H5: an MW car's AcMwHyb (addcar.h): HybridMotor's Ginsu mix, NULL = none */
     struct { float bc, c0, c4, o34, o38, o3c, o70, p; } hl[2];   /* HybridNGEngine / HybridMotor state */
     float hthr[4], hdr[4], hrs, hT; int hn; /* throttle and rpm-change Average(4)s, the previous rpm, the throttle */
     int sample_mode;                /* 1 = .abk loops loaded, 0 = synth fallback */
@@ -344,6 +345,10 @@ int audio_row_turbo(int row, int level);
 int audio_turbo_xid(const char *path);
 int audio_turbo_path(int id, const char *dataroot, char *out, size_t cap);
 int audio_turbo_vrec(int id);
+/* H5: an add-on bank id's turbosfx collection (addcar.h AcTsfx: its game's Vol_Spool, ChargeTime,
+   blow-off volumes, Leak_Rate); NULL for UG2's ids 0..14 */
+struct AcTsfx;
+const struct AcTsfx *audio_turbo_tsfx(int id);
 /* One impact, strength 0..1 (from the car's sudden velocity change). */
 void audio_impact(float strength);
 

@@ -546,6 +546,51 @@ static void hyb_tick(EngineSynthState *e, float rs, float thr) {
     }
 }
 
+/* H5: an MW car's mix (MW speed.exe 1.3, SFXCTL_HybridMotor): UpdateParams 0x4C5900 puts the
+   engine rpm (1000..10000) onto the engineaudio MinRPM..MaxRPM (m_GinsuScaledRPM, the rpm the
+   Ginsu voices play: slot_lo / slot_hi); UpdateDualMixEng 0x4BD650 mixes by the torque (SFXCTL_Engine
+   UpdateTorque 0x4B4080: Average(3) of the throttle x 100, Slope 0..35) and the physics rpm's
+   change per tick (UpdateDeltaRPM 0x4B4CA0, Average(4), +10): accel = THRESHOLDMIX by the accel
+   threshold; decel = THRESHOLDMIX_DECEL by the decel one, through DecelCrossfadeMix (SetupSFX
+   0x4B4B60: (dmin,0) (dmin+dif x FADE_OUT,1) (dmax-dif x FADE_IN,1) (dmax,0) on the scaled rpm),
+   its accel Ginsu Ginsu_ACL_Neg_S (the source's L - L); the mixes slew 0.2 a tick, the volumes
+   (x GINSUAccelVol / GinsuDecelVol, AEMS x lerp(DECEL_AEMSVol, AEMSVol)) 7000. CARSFX_DualGinsuEng
+   (SetGinsuParams) plays them >> 8 on 0..127 = /32767 here. hl[0]: bc AEMS, c0 accel, c4 decel
+   mix; o34 / o38 / o3c the volumes; p the scaled rpm. */
+static void mwhyb_tick(EngineSynthState *e, float rs, float thr) {
+    const AcMwHybV *h = &((const AcMwHyb *)e->mwhyb)->v;
+    if (!e->hn) { for (int k = 0; k < 4; k++) { e->hthr[k] = thr; e->hdr[k] = 0.0f; } e->hrs = rs; e->hn = 1; }
+    e->hthr[0] = e->hthr[1]; e->hthr[1] = e->hthr[2]; e->hthr[2] = thr;
+    for (int k = 0; k < 3; k++) e->hdr[k] = e->hdr[k + 1];
+    e->hdr[3] = rs - e->hrs; e->hrs = rs;
+    float T = (e->hthr[0] + e->hthr[1] + e->hthr[2]) / 3.0f;
+    float X = hyb_clamp01(T / 35.0f);
+    e->hT = T;
+    float r = fabsf(0.25f * (e->hdr[0] + e->hdr[1] + e->hdr[2] + e->hdr[3]) + 10.0f);
+    float pa = h->adt > 0.0f ? hyb_clamp01(1.0f - (h->adt - r) / h->adt) : 0.0f;
+    float pd = h->ddt > 0.0f ? hyb_clamp01(1.0f - (h->ddt - r) / h->ddt) : 0.0f;
+    float er = rs < 1000.0f ? 1000.0f : rs > 10000.0f ? 10000.0f : rs;
+    float sr = (er - 1000.0f) / 9000.0f * (h->maxr - h->minr) + h->minr;
+    e->hl[0].p = sr;
+    int dif = (int)h->dmax - (int)h->dmin;
+    float x1 = (float)h->dmin, x2 = (float)h->dmin + (float)dif * h->fout, x3 = (float)h->dmax - (float)dif * h->fin, x4 = (float)h->dmax, c;
+    if (sr <= x1 || sr >= x4) c = 0.0f;
+    else if (sr < x2) c = (sr - x1) / (x2 - x1);
+    else if (sr <= x3) c = 1.0f;
+    else c = (x4 - sr) / (x4 - x3);
+    float aA = pa * (h->al - h->as) + h->as, aG = pa * (h->gl - h->gs) + h->gs;
+    float dA = pd * (h->dal - h->das) + h->das, dG = pd * (h->dgl - h->dgs) + h->dgs;
+    dA = (1.0f - c) + c * dA; dG = c * dG;
+    float nA = (aA - dA) * X + dA, nD = (0.0f - dG) * X + dG, nG = (aG - h->negs) * X + h->negs;
+    e->hl[0].bc = hyb_step(e->hl[0].bc, nA, 0.2f);
+    e->hl[0].c0 = hyb_step(e->hl[0].c0, nG, 0.2f);
+    e->hl[0].c4 = hyb_step(e->hl[0].c4, nD, 0.2f);
+    int av = (int)(((float)h->aemsv - (float)h->daemsv) * X + (float)h->daemsv);
+    e->hl[0].o34 = hyb_step(e->hl[0].o34, (float)(int)(e->hl[0].bc * (float)av), 7000.0f);
+    e->hl[0].o38 = hyb_step(e->hl[0].o38, (float)(int)(e->hl[0].c0 * (float)h->gav), 7000.0f);
+    e->hl[0].o3c = hyb_step(e->hl[0].o3c, (float)(int)(e->hl[0].c4 * (float)h->gdv), 7000.0f);
+}
+
 /* Per-car audio rows, from SPEED2.EXE: fn 0x459240 maps the car type (GLOBALB
  * car-table order) to a row; the table at 0x7f2230 holds 12-byte records
  * {engine slot, ?, turbo bank} at row*4 + upgrade level. Cars outside the
@@ -661,6 +706,7 @@ static void gin_drop(Ginsu20State *g) {
 int audio_load_ginsu_sweeps(const char *dataroot, const char *carname) {
     Ginsu20State *g = &g_engine.gin;
     g_engine.hyb = NULL;
+    g_engine.mwhyb = NULL;
     gin_drop(&g_engine.gin2);
     gin_drop(g);
     char dirp[512], up_car[64], up_f[256];
@@ -687,6 +733,15 @@ int audio_load_ginsu_sweeps(const char *dataroot, const char *carname) {
             g_engine.hn = 0;
             g_engine.hyb = hy;
             printf("engine sounds: add-on %s exhaust: %s + %s\n", carname, acl, x->decel_is_alias ? "(no decel)" : dcl);
+        }
+        /* H5: MW: HybridMotor's mix on the two voices, played at the scaled rpm (MinRPM..MaxRPM) */
+        const AcMwHyb *mh = hy ? NULL : addcar_mwhyb(carname);
+        if (mh && mh->v.maxr > mh->v.minr) {
+            g->slot_lo = mh->v.minr; g->slot_hi = mh->v.maxr;
+            memset(g_engine.hl, 0, sizeof g_engine.hl);
+            g_engine.hn = 0;
+            g_engine.mwhyb = mh;
+            printf("engine sounds: add-on %s: MW mix, rpm %d..%d\n", carname, (int)mh->v.minr, (int)mh->v.maxr);
         }
         goto loaded;
     }
@@ -1014,13 +1069,21 @@ static float clip_at(const Clip *c, float pos);
    (its game's SOUND/TURBO), registered by path for the session */
 #define XTURBO_MAX 24
 static char g_xturbo[XTURBO_MAX][160];
+static const AcTsfx *g_xturbo_t[XTURBO_MAX];   /* H5: its turbosfx collection (addcar_tsfx) */
 int audio_turbo_xid(const char *path) {
     if (!path || !path[0]) return -1;
     for (int i = 0; i < XTURBO_MAX; i++) {
-        if (!g_xturbo[i][0]) { snprintf(g_xturbo[i], sizeof g_xturbo[i], "%s", path); return 15 + i; }
+        if (!g_xturbo[i][0]) {
+            snprintf(g_xturbo[i], sizeof g_xturbo[i], "%s", path);
+            g_xturbo_t[i] = addcar_tsfx(path);
+            return 15 + i;
+        }
         if (!strcmp(g_xturbo[i], path)) return 15 + i;
     }
     return -1;
+}
+const AcTsfx *audio_turbo_tsfx(int id) {
+    return id >= 15 && id < 15 + XTURBO_MAX && g_xturbo[id - 15][0] ? g_xturbo_t[id - 15] : NULL;
 }
 int audio_turbo_path(int id, const char *dataroot, char *out, size_t cap) {
     if (id >= 0 && id < 15) { snprintf(out, cap, "%s/SOUND/TURBO/%s_MB.abk", dataroot, k_turbo_bank[id].bank); return 1; }
@@ -1028,7 +1091,8 @@ int audio_turbo_path(int id, const char *dataroot, char *out, size_t cap) {
     return 0;
 }
 /* the UG2 record whose whine / blow-off volumes an id plays at: an add-on bank takes the UG2
-   bank of its size and stage (the MW / Carbon turbo volumes are not decoded) */
+   bank of its size and stage -- only when its turbosfx collection is not known (audio_turbo_tsfx
+   NULL); H5: the known ones play their own game's values (carsfx.c turbo_rec) */
 int audio_turbo_vrec(int id) {
     if (id >= 0 && id < 15) return id;
     if (id < 15 || id >= 15 + XTURBO_MAX || !g_xturbo[id - 15][0]) return 0;
@@ -1693,6 +1757,10 @@ int audio_load_ee_bank(int set, const unsigned char *d, long len) {
 }
 int audio_hyb_ee(int L, int *rpm, int *thr, int *vol, int *o70) {
     const EngineSynthState *e = &g_engine;
+    if (e->mwhyb && L == 0) {   /* H5: MW CARSFX_GinsuEngine::SetEngineParams: the scaled rpm, torque x 10.24, m_EngVolAEMS */
+        *rpm = (int)e->hl[0].p; *thr = (int)(e->hT * 10.24f); *vol = (int)e->hl[0].o34; *o70 = 0;
+        return 1;
+    }
     if (!e->hyb || L < 0 || L > 1) return 0;
     *rpm = (int)e->hl[L].p; *thr = (int)(e->hT * 10.24f); *vol = (int)e->hl[L].o34; *o70 = (int)e->hl[L].o70;
     return 1;
@@ -2295,9 +2363,10 @@ static void audio_mix_body(void *ud, Uint8 *stream, int len) {
                 if (rr < 0.0f) rr = 0.0f; if (rr > 1.0f) rr = 1.0f;
                 trr = rr;
                 if (e->hyb) hyb_tick(e, rs, load * 100.0f);
+                else if (e->mwhyb) mwhyb_tick(e, rs, load * 100.0f);
             }
             float hw[2] = { e->hl[0].o38 / 32767.0f, e->hl[0].o3c / 32767.0f };
-            eng = gin_layer(g, trr, e->current_load, e->hyb ? hw : NULL) * master;
+            eng = gin_layer(g, trr, e->current_load, e->hyb || e->mwhyb ? hw : NULL) * master;
             if (e->hyb && e->gin2.has_gin_data) {   /* the exhaust layer: HybridMotor's two voices */
                 float xw[2] = { e->hl[1].o38 / 32767.0f, e->hl[1].o3c / 32767.0f };
                 eng += gin_layer(&e->gin2, trr, e->current_load, xw) * master;

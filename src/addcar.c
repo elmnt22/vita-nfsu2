@@ -3,6 +3,7 @@
    UG2's; a car in both MW and Carbon comes from MW; facelifts / other generations of a UG2 car
    are added (MW's 2006 WRX STI as IMPREZASTI06, Carbon's Evo IX). Carbon's 240SX and ECLIPSE are
    UG2's own cars remodelled (same body to the cm, checked 11-28 in the sim): left out. */
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -908,8 +909,35 @@ const AcHyb *addcar_hyb(const char *name)
     for (size_t k = 0; k < sizeof k_hyb / sizeof *k_hyb; k++) if (!strcmp(k_hyb[k].name, name)) return &k_hyb[k];
     return NULL;
 }
+#include "addcar_mwhyb.h"
+const AcMwHyb *addcar_mwhyb(const char *name)
+{
+    if (!name) return NULL;
+    for (size_t k = 0; k < sizeof k_mwhyb / sizeof *k_mwhyb; k++) if (!strcmp(k_mwhyb[k].name, name)) return &k_mwhyb[k];
+    return NULL;
+}
+#include "addcar_tsfx.h"
+const AcTsfx *addcar_tsfx(const char *path)
+{
+    if (!path) return NULL;
+    int carbon = strstr(path, "/carbon/SOUND/TURBO/") != NULL;
+    if (!carbon && !strstr(path, "/mw/SOUND/TURBO/")) return NULL;
+    const char *p = strrchr(path, '/'); p = p ? p + 1 : path;
+    char u[64]; size_t n = 0;
+    for (; p[n] && p[n] != '.' && n < sizeof u - 1; n++) u[n] = (char)tolower((unsigned char)p[n]);
+    u[n] = 0;
+    for (size_t k = 0; k < sizeof k_tsfx / sizeof *k_tsfx; k++)
+        if (k_tsfx[k].carbon == carbon && !strcmp(k_tsfx[k].stem, u)) return &k_tsfx[k];
+    return NULL;
+}
 int addcar_ee_path(const char *name, int layer, char *out, size_t cap)
 {
+    const AcMwHyb *mw = addcar_mwhyb(name);
+    if (mw) {
+        if (layer != 0) return 0;
+        snprintf(out, cap, "%s/mw/SOUND/ENGINE/CAR_%02u_ENG_MB_EE.abk", AC_RAW, mw->v.carid);
+        return 1;
+    }
     const AcHyb *h = addcar_hyb(name);
     if (!h || layer < 0 || layer > 1 || h->l[layer].id < 0) return 0;
     snprintf(out, cap, "%s/carbon/SOUND/ENGINE/car_%02d_%s_mb_ee.abk", AC_RAW, h->l[layer].id, layer ? "exh" : "eng");

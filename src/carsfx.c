@@ -1363,6 +1363,7 @@ static void stitch_stop(AudioFxVoice *v, StitchPlay *sp)
 typedef struct {
     /* CARSFX_Turbo (0x47ca70) */
     int t_on, t_rec, t_set, t_st, t_seq, t_bov, t_var, t_bvol, t_whine;
+    int t_spl;              /* H5: the MW / Carbon whine volume (Vol_Spool, the peak duck; not x boost) */
     float t_in, t_boost, t_frac, t_seqt;
     Ramp t_ramp;            /* +0xc4 */
     /* CARSFX_Nitrous (0x47cbe0); n_bank = the 0x7ed1a0 index (0 Nitrous_00,
@@ -1420,26 +1421,52 @@ static const int k_turbo_rec[15][3] = {
     { 8000, 24500, 16500 }, { 6000, 20000, 16000 }, { 6000, 18000, 16500 }, { 9500, 18000, 16000 },
     { 8500, 16500, 12500 }, { 10500, 24000, 28500 }, { 7250, 18000, 16500 } };
 
+/* H5: a turbo bank's record. UG2's (0x7f3338): k_turbo_rec, max boost 40, decay 0.5; an add-on
+   bank's: its game's turbosfx collection (addcar_tsfx.h) -- Vol_Spool, Vol_Blowoff1 / 2,
+   ChargeTime, Leak_Rate (MW speed.exe CARSFX_Turbo::UpdateSpool 0x4DA510; Carbon 0x52fe10 has no
+   Leak_Rate: the zeroed default area, 0) and the blow-off variant threshold (MW PlayBlowoff 0x4DA2F0
+   0.75, Carbon 0x52fbf0 0xa5b070 = 0.968). The MW / Carbon whine (PlaySpl) is sent at Vol_Spool,
+   not scaled by the boost: their FX_TURBO patch gets the boost as PSI. */
+typedef struct { int v[3]; float charge, leak, bthr; int own; } TurboRec;
+static TurboRec turbo_rec(int id)
+{
+    TurboRec r;
+    const AcTsfx *t = audio_turbo_tsfx(id);
+    if (t) {
+        r.v[0] = t->spool; r.v[1] = t->bov1; r.v[2] = t->bov2;
+        r.charge = t->charge > 0.0f ? t->charge : 40.0f; r.leak = t->leak; r.bthr = t->carbon ? 0.968f : 0.75f; r.own = 1;
+    } else {
+        const int *k = k_turbo_rec[audio_turbo_vrec(id)];
+        r.v[0] = k[0]; r.v[1] = k[1]; r.v[2] = k[2];
+        r.charge = 40.0f; r.leak = 0.5f; r.bthr = 0.75f; r.own = 0;
+    }
+    return r;
+}
+
 /* the boost (0x472770): rises by the engine load over 20 %, decays 0.5 a
    frame, capped by the revs (0.4..1 of 40 above 1000 rpm); at the cap a
-   sequence holds 1 s then fades the whine over 2 s (k_fade 0 -> 307) */
+   sequence holds 1 s then fades the whine over 2 s (k_fade 0 -> 307).
+   H5: an add-on bank: its ChargeTime for 40, its Leak_Rate for 0.5 (the same code in MW / Carbon) */
 static void turbo_boost(AiFx *x, float rpm, float dt)
 {
-    x->t_boost = x->t_in > 0.01f ? x->t_boost + x->t_in : x->t_boost - 0.5f;
+    TurboRec r = turbo_rec(x->t_rec);
+    x->t_boost = x->t_in > 0.01f ? x->t_boost + x->t_in : x->t_boost - r.leak;
     if (x->t_boost < 0) x->t_boost = 0;
-    if (x->t_boost > 40.0f) x->t_boost = 40.0f;
+    if (x->t_boost > r.charge) x->t_boost = r.charge;
     float f = (float)(ftol(rpm) - 1000) * 0.01f;
     f = f > 0 ? (f > 1 ? 1 : f) : 0;
-    float cap = (0.6f * f + 0.4f) * 40.0f;
+    float cap = (0.6f * f + 0.4f) * r.charge;
     if (x->t_boost > cap) x->t_boost = cap;
     if (x->t_boost == cap && !x->t_seq) { x->t_seq = 1; x->t_seqt = 0; }
-    else if (x->t_boost != 40.0f && x->t_seq) x->t_seq = 0;
-    x->t_frac = x->t_boost / 40.0f;
-    x->t_whine = ftol(x->t_frac * 32767.0f) * k_turbo_rec[audio_turbo_vrec(x->t_rec)][0] >> 15;
+    else if (x->t_boost != r.charge && x->t_seq) x->t_seq = 0;
+    x->t_frac = x->t_boost / r.charge;
+    x->t_whine = ftol(x->t_frac * 32767.0f) * r.v[0] >> 15;
+    x->t_spl = r.v[0];
     if (x->t_seq) {
         x->t_seqt += dt;
         float s = x->t_seqt < 1.0f ? 0.0f : x->t_seqt < 3.0f ? (x->t_seqt - 1.0f) * 0.5f * 307.2f : 307.2f;
         x->t_whine = fade_at(ftol(s)) * x->t_whine >> 15;
+        x->t_spl = fade_at(ftol(s)) * x->t_spl >> 15;
     }
 }
 
@@ -1465,8 +1492,9 @@ static void turbo_update(AiFx *x, AudioFxVoice *vw, AudioFxVoice *vb, int set, f
         if (load < 20.0f) {
             x->t_st = 2;
             if (!x->t_bov) {                               /* 0x45ee70 */
-                x->t_var = x->t_frac > 0.75f ? (int)rng_int(2) + 2 : 1;
-                x->t_bvol = ftol((float)k_turbo_rec[audio_turbo_vrec(x->t_rec)][x->t_var == 1 ? 1 : 2] * x->t_frac);
+                TurboRec tr = turbo_rec(x->t_rec);
+                x->t_var = x->t_frac > tr.bthr ? (int)rng_int(2) + 2 : 1;
+                x->t_bvol = ftol((float)tr.v[x->t_var == 1 ? 1 : 2] * x->t_frac);
                 fx_start(vb, set, x->t_var, 0, 0, 1);
                 x->t_bov = 1;
                 ramp_init(&x->t_ramp, 1, 1, 1, 0);
@@ -3545,8 +3573,9 @@ static void ai_turbo_patch(int k, AiSnd *a, AiFx *x, const CarSfxListener *L, fl
         if (load < 20.0f) {
             x->t_st = 2;
             if (!x->t_bov) {                               /* 0x45ee70 */
-                x->t_var = x->t_frac > 0.75f ? (int)rng_int(2) + 2 : 1;
-                x->t_bvol = ftol((float)k_turbo_rec[audio_turbo_vrec(x->t_rec)][x->t_var == 1 ? 1 : 2] * x->t_frac);
+                TurboRec tr = turbo_rec(x->t_rec);
+                x->t_var = x->t_frac > tr.bthr ? (int)rng_int(2) + 2 : 1;
+                x->t_bvol = ftol((float)tr.v[x->t_var == 1 ? 1 : 2] * x->t_frac);
                 unsigned char *m = ai_inst_start(b, p, AI_PV(k) + 2);
                 if (m) {
                     am(m, 0, x->t_var, 0, 5); am(m, 1, 0, 0, 0x7fff); am(m, 2, ftol(x->t_frac * 1024.0f), 0, 0x2000);
@@ -3562,7 +3591,8 @@ static void ai_turbo_patch(int k, AiSnd *a, AiFx *x, const CarSfxListener *L, fl
     } else if (x->t_st == 2 && !x->t_bov) x->t_st = 0;
     if (ai_alive(w)) {                                     /* 0x45ece0 */
         unsigned char *m = AI_M(w);
-        am(m, 1, x->t_whine * mix_objvol(2, 0x40020020u, 0, L->mode, d, az) >> 15, 0, 0x7fff);
+        int wv = turbo_rec(x->t_rec).own ? x->t_spl : x->t_whine;   /* H5: MW / Carbon PlaySpl's volume */
+        am(m, 1, wv * mix_objvol(2, 0x40020020u, 0, L->mode, d, az) >> 15, 0, 0x7fff);
         am(m, 2, ftol(x->t_frac * 1024.0f), 0, 0x2000);
         am(m, 3, (int)mix_objaz(2, 0x40020020u, 0, L->mode, az), 0, 0xffff);
         am(m, 4, thr, 0, 0x400); am(m, 5, ftol(rpm), 0, 10000);
@@ -4483,12 +4513,21 @@ static void ee_free(int L)
     g_aep = &g_sp_ctx;
     audio_load_ee_bank(set, NULL, 0);
 }
+/* H5: an MW add-on car: one instance, Csis::CAR (MW speed.exe CARSFX_DualGinsuEng: BankName_mainRAM =
+   CAR_<CarID>_ENG_MB_EE.abk, InitializeEngine: car_class = CarID, SPU_or_EE = 1, the rest 0; each frame
+   CARSFX_GinsuEngine::SetEngineParams sets RPM = m_GinsuScaledRPM, TORQUE = torque x 10.24, VOL_ENG =
+   VOL_EXH = m_EngVolAEMS (x DMix(1)) - 0x7fff, MAX_RPM = m_EngVolRedLine (0 below the redline),
+   PITCH_OFFSET = 0 and AZIMUTH / ROTATION at the chase view). The member block is CARStruct
+   (ENGINES_AEMS2.h) from b[1]: the same leading fields as Carbon's CAR. */
+static int g_ee_mw;
 void carsfx_player_ee(const char *carname)
 {
     for (int L = 0; L < 2; L++) ee_free(L);
     const AcHyb *h = carname ? addcar_hyb(carname) : NULL;
-    if (!h) return;
-    for (int L = 0; L < 2; L++) {
+    const AcMwHyb *mh = carname && !h ? addcar_mwhyb(carname) : NULL;
+    g_ee_mw = mh != NULL;
+    if (!h && !mh) return;
+    for (int L = 0; L < (mh ? 1 : 2); L++) {
         char path[512];
         if (!addcar_ee_path(carname, L, path, sizeof path)) continue;
         g_aep = &g_ee_ctx[L];
@@ -4523,6 +4562,14 @@ void carsfx_player_ee(const char *carname)
         /* the creation-time member data (both collections' fields) */
         int *b = g_ee_blk[L];
         memset(g_ee_blk[L], 0, sizeof g_ee_blk[L]);
+        if (mh) {
+            b[1] = (int)mh->v.carid;
+            b[13] = 1;                                  /* sPU_or_EE */
+            g_sp.dead = !g_sp.ok; g_sp.tick = 0.02f;
+            printf("[ee] %s: %d instructions, %d players, %d sounds%s\n", path, g_sp.nins, g_sp.nply, ns, g_sp.ok ? "" : " (not usable)");
+            g_aep = &g_sp_ctx;
+            continue;
+        }
         const int *e0 = h->l[0].ee, *e1 = h->l[1].ee;   /* +0x28..+0x70 = 0..18, +0x74..+0x90 = 19..26, +0x94..+0xb0 = 27..34 */
         b[1] = h->l[L].id;
         b[0x34 / 4] = 1;                                /* Dual +0x2c (0x5401a0: 1) */
@@ -4553,6 +4600,22 @@ static void player_ee(float dt, const CarSfxListener *L, float ref)
         int *b = g_ee_blk[k];
         rpm = rpm < 0 ? 0 : rpm > 10000 ? 10000 : rpm;
         thr = thr < 0 ? 0 : thr > 0x400 ? 0x400 : thr;
+        if (g_ee_mw) {   /* H5: MW CARSFX_GinsuEngine::SetEngineParams (Csis::CAR setters clamp) */
+            int tv = (vol * 0x7fff >> 15) * 0x7fff >> 15;
+            int v = tv - 0x7fff;
+            v = v < -0x7fff ? -0x7fff : v > 0 ? 0 : v;
+            b[2] = rpm; b[4] = thr; b[5] = v; b[6] = v;
+            b[16] = 0; b[17] = 0; b[18] = 0; b[26] = 0;
+            unsigned char *m = g_sp.mem + 0x18 + 0x24;
+            for (int i = 1; i <= 26; i++) ae_w(m + 4 * i, b[i]);   /* CARStruct: 0x68 bytes */
+            ae_tick(dt, ref);
+#ifdef OPENUG2_SIM_PRE_H
+            static float lgm;
+            if ((lgm += dt) >= 1.0f) { lgm = 0.0f; printf("[ee] mw: rpm %d thr %d vol %d\n", rpm, thr, v); }
+#endif
+            g_aep = &g_sp_ctx;
+            continue;
+        }
         vol = (((vol * 0x7fff >> 15) * 0x7fff >> 15) * 0x7fff >> 15) - 0x7fff;
         vol = vol < -0x7fff ? -0x7fff : vol > 0 ? 0 : vol;
         b[2] = rpm;
