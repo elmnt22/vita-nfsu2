@@ -135,6 +135,28 @@ static int drop_object(const char *nm)
     return 0;
 }
 
+/* A part whose bounding box (0x134011 +0x20 min, +0x30 max, the same in MW and Carbon) reaches
+   outside any car: EA's own data has a few (the Cayman S's rear quarter windows sit 9 m to the
+   side and 5.5 m down; the source games never draw them). They would stretch the model's
+   bounds, which the chase camera and the stance code read. */
+static int stray_object(const uint8_t *p, size_t n)
+{
+    for (size_t q = 0; q + 8 <= n; ) {
+        uint32_t id = rd32(p + q), sz = rd32(p + q + 4);
+        if (q + 8 + sz > n) return 0;
+        if (id == 0x134011) {
+            const uint8_t *d = p + q + 8; size_t f = skip_fill(d, sz);
+            if (sz - f < 0x40) return 0;
+            float b[8]; memcpy(b, d + f + 0x20, sizeof b);
+            for (int k = 0; k < 8; k += 4)
+                if (fabsf(b[k]) > 4.0f || fabsf(b[k + 1]) > 2.0f || b[k + 2] < -1.0f || b[k + 2] > 3.0f) return 1;
+            return 0;
+        }
+        q += 8 + sz;
+    }
+    return 0;
+}
+
 /* ---- one mesh (0x80134100) -> UG2 ---- */
 #define MAXG 256
 #define MAXS 16
@@ -261,6 +283,7 @@ static void conv_object(Buf *o, const uint8_t *p, size_t n)
     char nm[96]; obj_name(p, n, nm);
     g_st.objects_in++;
     if (!nm[0] || drop_object(nm)) return;
+    if (stray_object(p, n)) { g_st.dropped_stray++; return; }
     char out_nm[128];
     size_t sl = strlen(g_src);
     if (strcmp(g_src, g_dst) && !strncmp(nm, g_src, sl)) {
@@ -416,9 +439,9 @@ int main(int argc, char **argv)
     fclose(f);
     unsigned char *o; size_t on; CcStats st;
     int r = cc_geometry(d, (size_t)n, game, argv[4], argc > 5 ? argv[5] : argv[4], &o, &on, &st);
-    printf("objects %ld -> %ld (damage %ld, lod D/E %ld, morph %ld, renamed %ld); meshes %ld groups %ld verts %ld tris %ld; "
+    printf("objects %ld -> %ld (damage %ld, lod D/E %ld, morph %ld, stray %ld, renamed %ld); meshes %ld groups %ld verts %ld tris %ld; "
            "stride %ld..%ld, bad normals %ld, bad %ld; %ld -> %zu bytes\n",
-           st.objects_in, st.objects_out, st.dropped_damage, st.dropped_lod, st.dropped_morph, st.renamed,
+           st.objects_in, st.objects_out, st.dropped_damage, st.dropped_lod, st.dropped_morph, st.dropped_stray, st.renamed,
            st.meshes, st.groups, st.verts, st.tris, st.stride_min, st.stride_max, st.bad_normals, st.bad, n, on);
     if (r) return 1;
     f = fopen(argv[3], "wb"); if (!f) { perror(argv[3]); return 1; }
