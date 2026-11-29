@@ -518,7 +518,8 @@ static void hyb_tick(EngineSynthState *e, float rs, float thr) {
     float emax = h->l[0].v.e8 > h->l[1].v.e8 ? h->l[0].v.e8 : h->l[1].v.e8;
     for (int L = 0; L < 2; L++) {
         const AcHybL *a = &h->l[L].v;
-        float p = a->f120 + (emax - a->f120) * pr;            /* +0xb4 */
+        /* +0xb4 (0x519680): both controllers start from EAXCar +0xd4's (the exhaust collection's) +0x120 */
+        float p0 = h->l[1].v.f120, p = p0 + (emax - p0) * pr;
         e->hl[L].p = p;
         /* the rpm window (+0x40, 0x6a1ce0): 0 .. d8, up to 1 over d0 of it, down over c8 to c4 */
         float x0 = (float)a->d8, x3 = (float)a->c4, d = x3 - x0, x1 = x0 + d * a->d0, x2 = x3 - d * a->c8, c;
