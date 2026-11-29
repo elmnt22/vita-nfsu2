@@ -24,11 +24,16 @@
      Full detail fulldetail.txt  present = the original road reflection rate,
                              traffic count and particle rate; off by default
                              (the Vita's lighter mix for 30 fps downtown)
-     World Expansion  Rockport (from NFS Most Wanted) and Palmont (from NFS
+     World Expansion: Maps  Rockport (from NFS Most Wanted) and Palmont (from NFS
                              Carbon) in Free Run: on when their raw files are in
                              ux0:data/NFSU2/expansion (11-25, no PC tool) or
                              expansion/enable.txt is there; ticked off =
                              expansion/off.txt (raw files kept, cities hidden)
+     World Expansion: Cars  the NFS Most Wanted / Carbon cars Underground 2
+                             lacks, in every car list (addcar.h): on when their
+                             raw CARS folders are in expansion/mw, expansion/carbon
+                             or expansion/cars_on.txt is there; ticked off =
+                             expansion/cars_off.txt
      Save logs as ZIP        packs the last (or all kept) run folders of
                              ux0:data/NFSU2/logs into ux0:data/NFSU2/
                              NFSU2_logs_<time>.zip for bug reports; local only
@@ -70,6 +75,8 @@ enum { STG_UP = 1, STG_DOWN = 2, STG_LEFT = 4, STG_RIGHT = 8, STG_CROSS = 16, ST
 #define BS_CACHE  "ux0:data/NFSU2/cache"
 #define BS_XP     "ux0:data/NFSU2/expansion/enable.txt"   /* = xpcity.c XP_SWITCH */
 #define BS_XPOFF  "ux0:data/NFSU2/expansion/off.txt"      /* = xpcity.c XP_OFF */
+#define BS_CARSON  "ux0:data/NFSU2/expansion/cars_on.txt"  /* = addcar.c AC_SWITCH */
+#define BS_CARSOFF "ux0:data/NFSU2/expansion/cars_off.txt" /* = addcar.c AC_OFF */
 
 /* one rasterised glyph: w x h coverage, left = pen to bitmap's left edge,
    top = baseline to bitmap's top edge (up positive), adv = pen advance */
@@ -498,11 +505,12 @@ static long bsz_size(const char *path)
 static int bsz_cmp(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
 
 /* ---- the screen ------------------------------------------------------------ */
-enum { I_LOGS, I_EXPORT, I_FPS, I_FTRAV, I_RSCAM, I_NOVR, I_TROPHY, I_FULL, I_XPHDR, I_XP, I_RESET, I_START, I_N };
-#define BS_HEADER(i) ((i) == I_XPHDR)   /* section titles: drawn, never selected */
+enum { I_LOGS, I_EXPORT, I_FPS, I_FTRAV, I_RSCAM, I_NOVR, I_TROPHY, I_FULL, I_XP, I_XPCARS, I_RESET, I_START, I_N };
+#define BS_HEADER(i) ((i) < 0)   /* section titles: drawn, never selected (none now) */
 typedef struct {
-    int logs, unlocked, ftrav, rscam, novr, trophies, full, export_all, xp;
+    int logs, unlocked, ftrav, rscam, novr, trophies, full, export_all, xp, xpcars;
     int xp_city[2];     /* Rockport, Palmont installed by the Prep Tool */
+    int xp_cars[2];     /* Most Wanted, Carbon car files there */
     int sel, top, confirm, fonts;
     char status[96];    /* Reset caches result */
     char xstatus[128];  /* Save logs result */
@@ -512,7 +520,7 @@ typedef struct {
 static BsFont g_bsf_title, g_bsf_label, g_bsf_small;
 static const char *const k_bs_names[I_N] = { "Enable logging", "Save logs as ZIP", "Limit frame rate", "Fast travel", "Right stick look",
                                              "Ignore Visual Rating",
-                                             "Enable trophies", "Full detail", "World Expansion", "Rockport and Palmont",
+                                             "Enable trophies", "Full detail", "World Expansion: Maps", "World Expansion: Cars",
                                              "Reset caches", "Start game" };
 static const char *const k_bs_help[I_N] = {
     "Save logs for bug reports.",
@@ -523,8 +531,8 @@ static const char *const k_bs_help[I_N] = {
     "Career: DVD covers unlock without the star rating.",
     "Earn PS Vita trophies. Needs the NoTrpDrm plugin.",
     "Original reflections, traffic and particles. Lower frame rate.",
-    "",
     "Drive Rockport and Palmont in Free Run.",
+    "Most Wanted and Carbon cars in every car list.",
     "Clear converted data and shaders. Your saves are kept.",
     "Start the game with these settings." };
 /* layout in 720x408 units: the title bar, the rows full width (scrolled when
@@ -582,10 +590,10 @@ static void bs_draw(const BsUi *u)
                     BSC(255, 255, 255, on ? 1.0f : 0.55f));
             bs_text(fl, k_bs_names[i], rx + 18 * S, yc, white);
             float vr = W - rx - 18 * S;
-            if (i == I_LOGS || i == I_FPS || i == I_FTRAV || i == I_RSCAM || i == I_NOVR || i == I_TROPHY || i == I_FULL || i == I_XP) {
+            if (i == I_LOGS || i == I_FPS || i == I_FTRAV || i == I_RSCAM || i == I_NOVR || i == I_TROPHY || i == I_FULL || i == I_XP || i == I_XPCARS) {
                 int checked = i == I_LOGS ? u->logs : i == I_FTRAV ? u->ftrav : i == I_RSCAM ? u->rscam : i == I_NOVR ? u->novr :
                               i == I_TROPHY ? u->trophies :
-                              i == I_FULL ? u->full : i == I_XP ? u->xp : !u->unlocked;
+                              i == I_FULL ? u->full : i == I_XP ? u->xp : i == I_XPCARS ? u->xpcars : !u->unlocked;
                 float b = 24 * S, bx = vr - b, by = yc - b * 0.5f;
                 bs_fill(bx, by, b, b, 2 * S, BSC(0, 0, 0, 0.12f), NULL);
                 bs_line(bx, by, b, b, 2 * S, 1.5f * S, white);
@@ -598,6 +606,12 @@ static void bs_draw(const BsUi *u)
                 if (i == I_XP) {   /* which cities the Prep Tool installed */
                     const char *v = u->xp_city[0] && u->xp_city[1] ? "Both installed"
                                   : u->xp_city[0] ? "Rockport installed" : u->xp_city[1] ? "Palmont installed"
+                                  : "Not installed";
+                    bs_text(fs, v, bx - 16 * S - bs_text_w(fs, v), yc, white);
+                }
+                if (i == I_XPCARS) {   /* which games' cars are there */
+                    const char *v = u->xp_cars[0] && u->xp_cars[1] ? "Both installed"
+                                  : u->xp_cars[0] ? "Most Wanted installed" : u->xp_cars[1] ? "Carbon installed"
                                   : "Not installed";
                     bs_text(fs, v, bx - 16 * S - bs_text_w(fs, v), yc, white);
                 }
@@ -624,6 +638,8 @@ static void bs_draw(const BsUi *u)
                       : u->sel == I_XP && u->xp && !(u->xp_city[0] && u->xp_city[1])
                         ? (u->xp_city[0] ? "Rockport is ready. Copy the NFS Carbon files for Palmont."
                                          : "Palmont is ready. Copy the NFS Most Wanted files for Rockport.")
+                      : u->sel == I_XPCARS && !u->xp_cars[0] && !u->xp_cars[1]
+                        ? "Not installed: copy the NFS Most Wanted / Carbon files to ux0:data/NFSU2/expansion."
                       : k_bs_help[u->sel];
         float dy = ry0 + vis * rh + 12 * S;
         bs_text(fs, d, (W - bs_text_w(fs, d)) * 0.5f, dy, white);
@@ -765,6 +781,10 @@ static void boot_settings_run(void) {
     u.xp_city[1] = raw1 || bs_exists("ux0:data/NFSU2/TRACKS/STREAML5RA.xp");
     /* on: the switch, or raw files dropped in and not ticked off (= xpcity_enabled) */
     u.xp = bs_exists(BS_XP) || ((raw0 || raw1) && !bs_exists(BS_XPOFF));
+    /* cars: one car of each game's list (= addcar_files_present / addcar_enabled) */
+    u.xp_cars[0] = bs_exists("ux0:data/NFSU2/expansion/mw/CARS/CARRERAGT/GEOMETRY.BIN");
+    u.xp_cars[1] = bs_exists("ux0:data/NFSU2/expansion/carbon/CARS/ZONDA/GEOMETRY.BIN");
+    u.xpcars = bs_exists(BS_CARSON) || ((u.xp_cars[0] || u.xp_cars[1]) && !bs_exists(BS_CARSOFF));
     int quit = 0;
     unsigned prev = bs_pad();   /* the L+R that opened the screen is not a press */
     vita_mark("settings: opened (logs %s, frame rate %s, fast travel %s)", u.logs ? "on" : "off",
@@ -825,6 +845,9 @@ static void boot_settings_run(void) {
             case I_XP:     bs_toggle(&u.xp, BS_XP, 1); u.status[0] = 0;
                            if (u.xp) bs_remove(BS_XPOFF); else bs_touch(BS_XPOFF);   /* off beats dropped-in files */
                            break;
+            case I_XPCARS: bs_toggle(&u.xpcars, BS_CARSON, 1); u.status[0] = 0;
+                           if (u.xpcars) bs_remove(BS_CARSOFF); else bs_touch(BS_CARSOFF);
+                           break;
             case I_EXPORT:
                 if (!cross) { u.export_all = !u.export_all; u.xstatus[0] = 0; break; }
                 u.xstatus[0] = 0; u.busy = "Saving logs..."; u.frac = 0.0f;
@@ -847,7 +870,7 @@ static void boot_settings_run(void) {
         }
         bs_draw(&u);
     }
-    vita_mark("settings: closed (logs %s, frame rate %s, fast travel %s, trophies %s, full detail %s, World Expansion %s), restarting",
+    vita_mark("settings: closed (logs %s, frame rate %s, fast travel %s, trophies %s, full detail %s, World Expansion maps %s, cars %s), restarting",
               u.logs ? "on" : "off", u.unlocked ? "unlocked" : "30", u.ftrav ? "on" : "off", u.trophies ? "on" : "off",
-              u.full ? "on" : "off", u.xp ? "on" : "off");
+              u.full ? "on" : "off", u.xp ? "on" : "off", u.xpcars ? "on" : "off");
 }
