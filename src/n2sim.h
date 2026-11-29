@@ -310,7 +310,22 @@ typedef struct {
     int   wheel_surface[4]; /* retail surface id under each wheel (+0x114)    */
     float vtop;             /* 0x5b5930 top speed, m/s                        */
     int   mover;            /* N2_MOVER_PHYSICS / N2_MOVER_MELLO / _NIS       */
+    /* World Expansion cars on their own simulation: the drawn body's extra
+       motion from its own game's renderer (MW CarRenderConn::UpdateRenderMatrix),
+       body-local -- pitch nose down +, roll left side up + (rad), lift along the
+       body's up (m), and what each wheel's drawn compression gains so the tyres
+       stay where the simulation has them. 0 for every other car. */
+    float anim_pitch, anim_roll, anim_lift, anim_comp[4];
 } N2State;
+/* the add-on car's own render attributes (its ecar collection) n2sim_use_msim's
+   car animates its drawn body with; angles in degrees, lengths in metres */
+typedef struct {
+    float roll[3], squat[3], dive[3];   /* BodyRoll / Squat / Dive: DegPerG, MaxGs, DegPerSec */
+    float extra_pitch, wheel_hop_scale, max_tire_steer, steer_speed, shift_angle, shift_speed;
+    float engine_rev, engine_rev_angle, engine_rev_speed, vib_freq, vib_max, vib_min;
+    float wheel_well;                   /* m above the model origin, 0 = none */
+} N2MsRender;
+void n2sim_msim_render(N2Sim *s, const N2MsRender *r);
 void n2sim_state(const N2Sim *s, N2State *out);
 
 /* Collision hooks: move the car origin / replace the linear velocity after a

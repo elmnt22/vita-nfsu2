@@ -4261,6 +4261,18 @@ static void n2_use_own_sim(N2Sim *s, const unsigned char *rec, const PerfParts *
     const AcRender *r = addcar_render(name);
     if (n2sim_use_msim(s, name, lv, r ? r->ride_height * 0.0254f : 0.0f))
         printf("own sim: %s levels %d %d %d %d %d %d %d%c", name, lv[0], lv[1], lv[2], lv[3], lv[4], lv[5], lv[6], 10);
+    if (r && n2sim_is_msim(s)) {   /* its own renderer's body motion (CarRenderConn) */
+        N2MsRender m;
+        memcpy(m.roll, r->body_roll, sizeof m.roll); memcpy(m.squat, r->body_squat, sizeof m.squat);
+        memcpy(m.dive, r->body_dive, sizeof m.dive);
+        m.extra_pitch = r->extra_pitch; m.wheel_hop_scale = r->wheel_hop_scale;
+        m.max_tire_steer = r->max_tire_steer; m.steer_speed = r->steer_speed;
+        m.shift_angle = r->shift_angle; m.shift_speed = r->shift_speed;
+        m.engine_rev = r->engine_rev; m.engine_rev_angle = r->engine_rev_angle; m.engine_rev_speed = r->engine_rev_speed;
+        m.vib_freq = r->vib_freq; m.vib_max = r->vib_max; m.vib_min = r->vib_min;
+        m.wheel_well = r->wheel_well * 0.0254f;
+        n2sim_msim_render(s, &m);
+    }
 }
 /* the player's turbo / nitrous levels for its sound banks (0x5995e0(4) / (2)), its engine sound
    level (CarPreSetup 0x4593b0: EAXCar +0x94) and transmission level (+0xa4 = 0x5995e0(1)) */
@@ -5579,12 +5591,14 @@ static void n2_fill_ride(PhysRideState *r)
     r->z = g_n2s.pos[2]; r->vz = g_n2s.vel[2];
     r->pitch = asinf(pz < -1 ? -1 : pz > 1 ? 1 : pz);
     r->roll = asinf(rz < -1 ? -1 : rz > 1 ? 1 : rz);
+    /* an add-on car's own renderer moves its body (N2State anim_*) */
+    r->pitch -= g_n2s.anim_pitch; r->roll += g_n2s.anim_roll; r->z += g_n2s.anim_lift;
     r->pitch_rate = r->roll_rate = 0; r->body_roll = 0;
     r->contact_mask = 0;
     /* the sim's wheels are FL FR RR RL; the renderer's FL FR RL RR */
     static const int W[4] = { 0, 1, 3, 2 };
     for (int k = 0; k < 4; k++) {
-        r->compression[k] = g_n2s.wheel_comp[W[k]];
+        r->compression[k] = g_n2s.wheel_comp[W[k]] + g_n2s.anim_comp[W[k]];
         if (g_n2s.wheel_contact[W[k]]) r->contact_mask |= 1u << k;
     }
     r->air_frames = r->contact_mask ? 0 : r->air_frames + 1;
@@ -13708,11 +13722,12 @@ static void rt_fill_car(AiCar *a, const RtCar *c, const float col[3])
     r->z = o->pos[2]; r->vz = o->vel[2];
     r->pitch = asinf(pz < -1 ? -1 : pz > 1 ? 1 : pz);
     r->roll = asinf(rz < -1 ? -1 : rz > 1 ? 1 : rz);
+    r->pitch -= o->anim_pitch; r->roll += o->anim_roll; r->z += o->anim_lift;
     r->pitch_rate = r->roll_rate = 0; r->body_roll = 0;
     r->contact_mask = 0;
     static const int W[4] = { 0, 1, 3, 2 };
     for (int w = 0; w < 4; w++) {
-        r->compression[w] = o->wheel_comp[W[w]];
+        r->compression[w] = o->wheel_comp[W[w]] + o->anim_comp[W[w]];
         if (o->wheel_contact[W[w]]) r->contact_mask |= 1u << w;
     }
     r->impact = 0; r->lift = 0; r->land_frames = 0;

@@ -468,6 +468,10 @@ struct N2Sim {
     float ms_mo[3], ms_ride, ms_crest[4], ms_maxsteer, ms_spin[4];
     int   ms_live, ms_qchecked, ms_qconj;
     float ms_out[16 + 6];              /* the body as ms_sync_out left it (pos in [12..14], v, w) */
+    N2MsRender ms_r; int ms_r_on;        /* its own render attributes (n2sim_msim_render) */
+    float an_acc_t, an_time, an_v[3], an_steer[2], an_shifting, an_shiftp, an_power, an_torque, an_vib;
+    float an_extra[2], an_hop[3], an_hopc[4];
+    int   an_vok, an_gchg;
     int   ms_ai;                       /* the last controls came from n2sim_controls (a driver), not the pad */
 };
 #define MS_W(i) ((i) == 2 ? 3 : (i) == 3 ? 2 : (i))   /* FL FR RR RL -> msim FL FR RL RR */
@@ -3667,6 +3671,169 @@ static void ms_place(N2Sim *s)
     for (int i = 0; i < 4; i++) s->ms_spin[i] = 0;
     s->ms_live = 1;
 }
+/* ---- the drawn body's own motion (MW CarRenderConn, per 1/60 s render tick) ----
+   UpdateSteering, the wheel hop of UpdateTires, UpdateBodyAnimation and
+   UpdateEngineAnimation on the car's own ecar attributes; the packet values
+   DrawCar / DrawPerformanceCar send (RENDER_MOTION, the engine's power and
+   speed in reverse / neutral / staging, the up- and downshift events). Road
+   noise (the surfaces' RenderNoise) and the NIS animation are not ported. */
+static float ms_ramp(float x, float a, float b)
+{
+    if (b - a == 0) return x >= b ? 1.0f : 0.0f;
+    float r = (x - a) / (b - a);
+    return r < 0 ? 0 : r > 1 ? 1 : r;
+}
+#define MS_D2R(d) ((d) * (PI_F / 180.0f))
+static void ms_anim(N2Sim *s, float dt)
+{
+    if (!s->ms_r_on) return;
+    s->an_acc_t += dt;
+    if (s->an_acc_t < MSIM_DT * 0.999f) return;
+    float T = s->an_acc_t; s->an_acc_t = 0;
+    const MsimCar *c = s->ms; const Body *b = &s->b; const N2MsRender *R = &s->ms_r;
+    s->an_time += T;
+    if (10.0f <= s->an_time) s->an_time -= 10.0f;
+    float acc[3] = { 0, 0, 0 };
+    if (s->an_vok) for (int i = 0; i < 3; i++) acc[i] = (b->v[i] - s->an_v[i]) / T;
+    for (int i = 0; i < 3; i++) s->an_v[i] = b->v[i];
+    s->an_vok = 1;
+    float speed = len3(b->v), motion = msim_GetRenderMotion(c), t = s->an_time;
+    /* UpdateSteering: the front wheels follow the physics at SteerSpeed, within MaxTireSteer */
+    {
+        float mx = MS_D2R(R->max_tire_steer), d = MS_D2R(R->steer_speed) * T;
+        for (int i = 0; i < 2; i++) {
+            float want = -msim_GetWheelSteer(c, i) * 2.0f * PI_F, a = s->an_steer[i];
+            if (a < want - d) a += d; else if (a > want + d) a -= d; else a = want;
+            s->an_steer[i] = a < -mx ? -mx : a > mx ? mx : a;
+        }
+    }
+    /* the transmission's shift events (CarRenderConn::OnEvent) */
+    {
+        int n = msim_GetGearChangeCount(c);
+        if (n != s->an_gchg) { s->an_gchg = n; s->an_shifting = msim_GetLastShiftDir(c) > 0 ? 1.0f : -1.0f; }
+    }
+    /* UpdateTires: wheel hop of a spinning rear tyre */
+    {
+        float hop_roll = 0, hop_pitch = 0, tire_hop = 0; int hop = 0;
+        float hs = R->wheel_hop_scale;
+        if (0 < motion && 0 < hs) {
+            float k = hs * hs * motion;
+            hop_roll = k * MS_D2R(0.15f) * fabsf(sinf(t + 24.0f * (PI_F * 0.5f)));
+            hop_pitch = k * MS_D2R(0.2f) * fabsf(sinf(t * (24.0f * 2.0f * PI_F)));
+            tire_hop = k * MS_D2R(0.3f) * fabsf(sinf((t + 0.5f) * (24.0f * 2.0f * PI_F)));
+            hop = 1;
+        }
+        for (int i = 0; i < 3; i++) s->an_hop[i] = 0;
+        for (int i = 0; i < 4; i++) s->an_hopc[i] = 0;
+        const float x0 = s->P[0x10 / 4];
+        for (int i = 2; i < 4; i++) {          /* n2 RR RL */
+            int k = MS_W(i);
+            if (!hop || !msim_IsWheelOnGround(c, k)) continue;
+            float slip = fabsf(msim_GetWheelSlip(c, k)), tol = msim_GetToleratedSlip(c, k);
+            slip = slip > tol ? slip - tol : 0;
+            float sc = 0 < slip ? ms_ramp(slip, 1.0f, 5.0f) : ms_ramp(-slip, 5.0f, 20.0f);
+            float xi = s->P[(0x10 + 0x30 * i) / 4];
+            s->an_hop[1] = hop_pitch * sc;
+            s->an_hop[2] = fmaxf(s->an_hop[2], x0 * sinf(hop_pitch * sc));
+            s->an_hop[0] = hop_roll * sc;
+            s->an_hopc[i] = sinf(tire_hop * sc) * (x0 - xi);
+        }
+    }
+    /* UpdateBodyAnimation */
+    {
+        const float *f = b->R, *l = b->R + 4;
+        float la = (acc[0] * l[0] + acc[1] * l[1] + acc[2] * l[2]) / 9.8f;
+        float fa = (acc[0] * f[0] + acc[1] * f[1] + acc[2] * f[2]) / 9.8f;
+        const float *pc = fa < 0 ? R->dive : R->squat, *rc = R->roll;
+        float maxp = motion * MS_D2R(pc[0]), ratep = MS_D2R(pc[2]) * T;
+        float maxr = motion * MS_D2R(rc[0]), rater = MS_D2R(rc[2]) * T;
+        if (fabsf(la) < 0.2f) la = 0;
+        if (fabsf(fa) < 0.2f) fa = 0;
+        float dx = (maxr + maxr) * (ms_ramp(la, -rc[1], rc[1]) - 0.5f);
+        float dy = (maxp + maxp) * (ms_ramp(-fa / 9.8f, -pc[1], pc[1]) - 0.5f);   /* the retail double /9.8 */
+        if (speed < 1.0f) dx = dy = 0;
+        float *e = s->an_extra;
+        if (dx > e[0]) { e[0] += rater; if (e[0] > dx) e[0] = dx; }
+        else if (dx < e[0]) { e[0] -= rater; if (e[0] < dx) e[0] = dx; }
+        if (dy > e[1]) { e[1] += ratep; if (e[1] > dy) e[1] = dy; }
+        else if (dy < e[1]) { e[1] -= ratep; if (e[1] < dy) e[1] = dy; }
+    }
+    /* UpdateEngineAnimation */
+    {
+        float power = 0, espeed = 0;
+        int gear = msim_GetGear(c);
+        if (gear < 2 || c->staging) {
+            espeed = ms_ramp(msim_GetRPM(c), msim_GetMinRPM(c), msim_GetMaxRPM(c));
+            power = ms_ramp(msim_GetHorsePower(c), msim_GetMinHorsePower(c), msim_GetMaxHorsePower(c));
+        }
+        if (s->an_shifting != 0) {
+            float ss = MS_D2R(R->shift_speed), mp = MS_D2R(R->shift_angle);
+            int g = gear - 2;
+            if (0 < ss && 0 < mp && g >= 0 && 10.0f < speed) {
+                const float *f = b->R;
+                float fa = (acc[0] * f[0] + acc[1] * f[1] + acc[2] * f[2]) / 9.8f;
+                float ar = ms_ramp(fabsf(fa), 0.1f, 0.5f), gr = powf(0.95f, (float)g);
+                s->an_shiftp = sinf(fabsf(s->an_shifting) * 0.5f * 2.0f * PI_F) * mp * gr * ar;
+                if (s->an_shifting > 0) {
+                    s->an_shifting -= (T * ss) / mp;
+                    if (s->an_shifting < 0) s->an_shifting = 0;
+                } else {
+                    s->an_shiftp *= 0.25f;
+                    s->an_shifting += (T * ss) / mp;
+                    if (s->an_shifting > 0) s->an_shifting = 0;
+                }
+            } else s->an_shifting = s->an_shiftp = 0;
+        } else s->an_shiftp = 0;
+        float delta = power - s->an_power;
+        if (fabsf(delta) < 0.005f) delta = 0;
+        float rev_acc = delta / T;
+        s->an_power += delta;
+        s->an_power = s->an_power < 0 ? 0 : s->an_power > 1 ? 1 : s->an_power;
+        float max_rev = power * espeed * MS_D2R(R->engine_rev_angle), rs = MS_D2R(R->engine_rev_speed);
+        float want = max_rev * ms_ramp(rev_acc * R->engine_rev, 0.0f, 0.2f);
+        if (s->an_torque < want) { s->an_torque += rs * T; if (s->an_torque > want) s->an_torque = want; }
+        else { s->an_torque -= rs * T; if (s->an_torque < want) s->an_torque = want; }
+        s->an_torque = s->an_torque < 0 ? 0 : s->an_torque > max_rev ? max_rev : s->an_torque;
+        s->an_vib = espeed * sinf(t * 2.0f * PI_F * R->vib_freq) * (MS_D2R(R->vib_min) + MS_D2R(R->vib_max) * espeed);
+    }
+}
+/* the drawn body (UpdateRenderMatrix): its extra roll / pitch / lift; the
+   tyres stay where the simulation put them (their drawn compression takes
+   the difference) and the body rises when a tyre would come through its
+   arch (WheelWell) */
+static void ms_anim_state(const N2Sim *s, N2State *o)
+{
+    if (!s->ms_r_on) return;
+    const N2MsRender *R = &s->ms_r;
+    float roll = s->an_hop[0] + s->an_extra[0] + s->an_torque + s->an_vib;
+    float pitch = s->an_hop[1] + s->an_extra[1] + s->an_shiftp + MS_D2R(R->extra_pitch);
+    float lift = s->an_hop[2];
+    float cr = cosf(roll), sr = sinf(roll), cp = cosf(pitch), sp = sinf(pitch);
+    /* rows: Rx(roll) * Ry(pitch), row vectors (eRotateX, eRotateY, eMulMatrix) */
+    const float Rl[3][3] = { { cp, 0, -sp }, { sr * sp, cr, sr * cp }, { cr * sp, -sr, cr * cp } };
+    float tz[4], top = -1e9f;
+    for (int i = 0; i < 4; i++) {
+        const float *wr = s->P + (0x10 + 0x30 * i) / 4;
+        float t[3] = { wr[0], wr[1], wr[2] + o->wheel_comp[i] + s->an_hopc[i] };
+        tz[i] = t[0] * Rl[2][0] + t[1] * Rl[2][1] + t[2] * Rl[2][2] - lift;
+        if (tz[i] + wr[4] > top) top = tz[i] + wr[4];
+    }
+    if (R->wheel_well > 0 && top > R->wheel_well) {
+        float d = top - R->wheel_well;
+        lift += d;
+        for (int i = 0; i < 4; i++) tz[i] -= d;
+    }
+    for (int i = 0; i < 4; i++) {
+        const float *wr = s->P + (0x10 + 0x30 * i) / 4;
+        o->anim_comp[i] = tz[i] - (wr[2] + o->wheel_comp[i]);
+    }
+    o->anim_pitch = pitch; o->anim_roll = roll; o->anim_lift = lift;
+}
+void n2sim_msim_render(N2Sim *s, const N2MsRender *r)
+{
+    if (!s) return;
+    if (r) { s->ms_r = *r; s->ms_r_on = 1; } else s->ms_r_on = 0;
+}
 static void ms_frame(N2Sim *s, float dt)
 {
     MsimCar *c = s->ms; Body *b = &s->b;
@@ -3736,6 +3903,7 @@ static void ms_frame(N2Sim *s, float dt)
         s->ms_spin[i] += msim_GetWheelAngularVelocity(c, MS_W(i)) * dt;
     }
     s->cs_wheels = nw;
+    ms_anim(s, dt);
     s->cs_head = fast_atan(b->R[0], b->R[1]);
     for (int i = 0; i < 3; i++) { s->cs_v[i] = b->v[i]; s->cs_w[i] = b->w[i]; }
     s->cs_yawacc = (b->w[2] - s->cs_wz_prev) / (dt > 1e-4f ? dt : 1e-4f);
@@ -3764,7 +3932,7 @@ static void ms_state(const N2Sim *s, N2State *o)
         const MsimTire *t = &c->tire[k];
         const float *wr = s->P + (0x10 + 0x30 * i) / 4;
         float comp = msim_GetCompression(c, k) - s->ms_crest[i];
-        float sa = -msim_GetWheelSteer(c, k) * 2.0f * PI_F, cs = cosf(sa), sn = sinf(sa);
+        float sa = s->ms_r_on && i < 2 ? s->an_steer[i] : -msim_GetWheelSteer(c, k) * 2.0f * PI_F, cs = cosf(sa), sn = sinf(sa);
         float l[3] = { wr[0] - b->com[0], wr[1] - b->com[1], wr[2] - b->com[2] + comp }, r[3], v[3];
         vmul(r, l, b->R);
         cross(v, b->w, r);
@@ -3805,6 +3973,7 @@ static void ms_state(const N2Sim *s, N2State *o)
             o->wheel_skid[i] = l2 < 0.3f ? 0.3f : l2;
         }
     }
+    ms_anim_state(s, o);
 }
 int n2sim_use_msim(N2Sim *s, const char *car, const int levels[7], float ride_raise)
 {
@@ -3824,6 +3993,7 @@ int n2sim_use_msim(N2Sim *s, const char *car, const int levels[7], float ride_ra
     /* the AI's wheel angle over MW's full lock (susp_ai_steering: STEERING x 45 degrees) */
     s->ms_maxsteer = (sp.tires.steering > 0 ? sp.tires.steering : 1.0f) * 45.0f * (PI_F / 180.0f);
     s->ms_live = 0; s->ms_qchecked = 0; s->ms_qconj = 0;
+    s->an_gchg = msim_GetGearChangeCount(s->ms); s->an_vok = 0; s->an_acc_t = 0;
     ms_body_mass(s);
     ms_place(s);
     return 1;
@@ -3956,7 +4126,9 @@ void n2sim_state(const N2Sim *s, N2State *o)
         }
         return;
     }
-    if (s->ms) { ms_state(s, o); return; }
+    o->anim_pitch = o->anim_roll = o->anim_lift = 0;
+    for (int i = 0; i < 4; i++) o->anim_comp[i] = 0;
+    if (s->ms && s->mover == N2_MOVER_PHYSICS) { ms_state(s, o); return; }
     for (int i = 0; i < 4; i++) {
         const Wheel *w = &s->wh[i];
         o->wheel_spin[i] = w->angle;
