@@ -2141,6 +2141,37 @@ int rstream_draw(const RsDrawCtx *c) {
     }
     /* alpha test */
     if (g_ndef[1]) {
+        /* nearest first (perf review D 8; the old tile path sorted them too,
+           main.c): a discard draw behind a nearer one then fails the depth
+           test instead of being shaded. Stable, by the view depth of each
+           draw's box centre; same pixels except coplanar cut-outs, which
+           keep their order. rscutnosort.txt: submit order. */
+        static int cs_on = -1;
+        if (cs_on < 0) {
+            FILE *cf = fopen("ux0:data/NFSU2/rscutnosort.txt", "rb");
+            cs_on = !cf && !getenv("OPENUG2_RSCUTNOSORT");
+            if (cf) fclose(cf);
+            printf("streamed cut-outs: %s\n", cs_on ? "nearest first" : "submit order (rscutnosort.txt)");
+        }
+        if (cs_on && g_ndef[1] > 1 && g_ndef[1] <= 1024) {
+            static float key[1024];
+            const float *P = c->MVP;
+            for (int q = 0; q < g_ndef[1]; q++) {
+                const RsDef *d = &g_def[1][q];
+                float o[3], w[3];
+                for (int k = 0; k < 3; k++) o[k] = 0.5f * (d->m->b.bbox_min[k] + d->m->b.bbox_max[k]);
+                if (d->mtx >= 0) {
+                    const float *M = g_mtx[d->mtx];
+                    for (int k = 0; k < 3; k++) w[k] = M[k] * o[0] + M[4 + k] * o[1] + M[8 + k] * o[2] + M[12 + k];
+                } else memcpy(w, o, sizeof w);
+                key[q] = P[3] * w[0] + P[7] * w[1] + P[11] * w[2] + P[15];   /* clip w */
+            }
+            for (int q = 1; q < g_ndef[1]; q++) {   /* insertion sort, stable */
+                RsDef t = g_def[1][q]; float kq = key[q]; int r = q - 1;
+                while (r >= 0 && key[r] > kq) { g_def[1][r + 1] = g_def[1][r]; key[r + 1] = key[r]; r--; }
+                g_def[1][r + 1] = t; key[r + 1] = kq;
+            }
+        }
         glUniform1f(c->rp->uAlphaTest, 1.0f);
         for (int q = 0; q < g_ndef[1]; q++) {
             const RsDef *d = &g_def[1][q]; N2Batch b; rs_def_batch(d, &b);

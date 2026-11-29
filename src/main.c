@@ -30217,6 +30217,53 @@ int main(int argc, char **argv) {
 #endif
                 const short *rord = car_draw_order(draw_gpu, draw_scene->meshes, draw_nmesh,
                                                    draw_mapkey, draw_maptex, draw_mapmode, draw_nmap);
+                /* perf review D 5: back faces culled on rival / traffic bodies
+                   as on the player's (car_cull); the mirrored brake parts stay
+                   two-sided. noaicull.txt / OPENUG2_NOAICULL: two-sided. */
+                static int aicull = -1;
+                if (aicull < 0) {
+                    FILE *af = fopen("ux0:data/NFSU2/noaicull.txt", "rb");
+                    aicull = !af && !getenv("OPENUG2_NOAICULL") && g_dbg.car_cull;
+                    if (af) fclose(af);
+                    printf("rival / traffic cars: %s\n", aicull ? "back faces culled" : "two-sided (noaicull.txt)");
+                }
+                if (aicull) { glEnable(GL_CULL_FACE); glCullFace(GL_BACK); }
+#ifdef OPENUG2_SIM_PRE_H
+                {   /* test aid OPENUG2_WINDCHECK: once per model, the share of drawn body
+                       triangles (by area) whose winding faces away from their vertex
+                       normals, i.e. that back-face culling would remove while facing out */
+                    static const void *seen[256]; static int nseen;
+                    int fresh = getenv("OPENUG2_WINDCHECK") != NULL;
+                    for (int q = 0; fresh && q < nseen; q++) if (seen[q] == draw_scene) fresh = 0;
+                    if (fresh && nseen < 256) {
+                        seen[nseen++] = draw_scene;
+                        double aall = 0, abad = 0; int nm = 0, nn = 0;
+                        for (int i = 0; i < draw_nmesh; i++) {
+                            const N2Mesh *m = &draw_scene->meshes[i];
+                            int c = draw_gpu[i].cat;
+                            if (m->car_mount == N2_MOUNT_WHEEL || c == N2_CAR_GLASS ||
+                                m->car_mount == N2_MOUNT_FRONT_BRAKE || m->car_mount == N2_MOUNT_REAR_BRAKE) continue;
+                            if (!m->verts || !m->idx) continue;
+                            if (!m->authored_normals) { nn++; continue; }
+                            const float *P = m->verts, *N = m->verts + 5 * m->nverts;
+                            nm++;
+                            for (int t = 0; t + 2 < m->nidx; t += 3) {
+                                int a = m->idx[t], b = m->idx[t + 1], d = m->idx[t + 2];
+                                if (a >= m->nverts || b >= m->nverts || d >= m->nverts) continue;
+                                float e1[3], e2[3], g[3];
+                                for (int k = 0; k < 3; k++) { e1[k] = P[5*b+k] - P[5*a+k]; e2[k] = P[5*d+k] - P[5*a+k]; }
+                                g[0] = e1[1]*e2[2]-e1[2]*e2[1]; g[1] = e1[2]*e2[0]-e1[0]*e2[2]; g[2] = e1[0]*e2[1]-e1[1]*e2[0];
+                                float ar = sqrtf(g[0]*g[0]+g[1]*g[1]+g[2]*g[2]);
+                                float nv = 0;
+                                for (int k = 0; k < 3; k++) nv += g[k] * (N[3*a+k] + N[3*b+k] + N[3*d+k]);
+                                aall += ar; if (nv < 0) abad += ar;
+                            }
+                        }
+                        printf("windcheck: model %p (%s): %d meshes with normals, %d without: %.2f%% of area wound inward\n",
+                               (const void *)draw_scene, tv ? "car switch" : "opponent", nm, nn, aall > 0 ? 100.0 * abad / aall : -1.0);
+                    }
+                }
+#endif
                 for (int oi = 0; oi < draw_nmesh; oi++) {
                     int i = rord ? rord[oi] : oi;
                     if (mlead && mlead[i] == -1) continue;   /* drawn with its group */
@@ -30287,11 +30334,13 @@ int main(int argc, char **argv) {
                     render_carfx_part(draw_gpu[i].car_material, c);
                     if (mount==N2_MOUNT_FRONT_BRAKE || mount==N2_MOUNT_REAR_BRAKE) {
                         int first=mount==N2_MOUNT_FRONT_BRAKE?0:2;
+                        if (aicull) glDisable(GL_CULL_FACE);   /* one side mirrors Y */
                         for(int w=first;w<first+2;w++){float MB[16];mat_mul(AIWheelMVP,aiBrakeT[w],MB);
                             glUniformMatrix4fv(uMVP,1,GL_FALSE,MB);
                             render_model(&rp,aiBrakeWorld[w]);
                             render_wheel_mesh(&rp,&draw_gpu[i],tex,texmode);g_dbg.drawn++;}
                         pf_body_binds += 4; /* bind and restore per wheel */
+                        if (aicull) glEnable(GL_CULL_FACE);
                         glUniformMatrix4fv(uMVP,1,GL_FALSE,AIMVPc);
                         render_model(&rp,AIModel);
                     } else {
@@ -30301,6 +30350,7 @@ int main(int argc, char **argv) {
                         g_dbg.drawn++;
                     }
                 }
+                if (aicull) glDisable(GL_CULL_FACE);
                 ads_t[2] = SDL_GetPerformanceCounter();
                 if (pf_rival_body) {
                     pf_detail.rival_body += ads_t[2] - pf_rival_begin;

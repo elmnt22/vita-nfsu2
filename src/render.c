@@ -3791,6 +3791,14 @@ int render_scene_begin(int screen_w, int screen_h, float scale) {
     if (!g_scene.fbo || g_scene.w != w || g_scene.h != h) {
         if (g_scene.fbo) { glDeleteFramebuffers(1, &g_scene.fbo); glDeleteTextures(1, &g_scene.tex);
                            glDeleteRenderbuffers(1, &g_scene.depth); g_scene.fbo = 0; }
+#if defined(__vita__) && !defined(OPENUG2_SIM_PRE_H)
+        /* fbotiled.txt (A/B, perf review D 7): the scene's colour surface tiled */
+        extern void vglSetFramebufferTiling(GLboolean enable);
+        static int tiled = -1;
+        if (tiled < 0) { FILE *tf = fopen("ux0:data/NFSU2/fbotiled.txt", "rb"); tiled = tf != NULL; if (tf) fclose(tf);
+                         if (tiled) printf("scene target: tiled colour surface (fbotiled.txt)\n"); }
+        if (tiled) vglSetFramebufferTiling(GL_TRUE);
+#endif
         glGenTextures(1, &g_scene.tex);
         glBindTexture(GL_TEXTURE_2D, g_scene.tex);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
@@ -3805,6 +3813,9 @@ int render_scene_begin(int screen_w, int screen_h, float scale) {
         glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g_scene.depth);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_scene.tex, 0);
+#if defined(__vita__) && !defined(OPENUG2_SIM_PRE_H)
+        if (tiled) vglSetFramebufferTiling(GL_FALSE);
+#endif
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
             printf("scaled rendering unavailable (framebuffer incomplete); using native\n");
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
