@@ -4165,6 +4165,7 @@ static int n2_load_car_tex_by_key(const unsigned char *d, long len, uint32_t key
     uint32_t sz; const unsigned char *p = n2_tpk_slots(d, len, &sz);
     if (!p) return 0;
     int absoff = 0, enc = 0, dec = 0; uint32_t hfe = 0;
+    long cimg = 0;                      /* Carbon: the pixel bytes its header names */
     for (uint32_t i = 0; i + 0x18 <= sz; i += 0x18)
         if (n2_u32(p + i) == key) {
             absoff = (int)n2_u32(p + i + 4); enc = (int)n2_u32(p + i + 8);
@@ -4239,6 +4240,38 @@ static int n2_load_car_tex_by_key(const unsigned char *d, long len, uint32_t key
                 }
             }
         }
+    } else if (enc >= 24 && n2_u32(d + absoff) == 0x55441122u) {
+        /* Carbon (World Expansion: Cars): a chain of 0x55441122 blocks -- out size, block
+           size with this 24-byte header, out offset -- each JDLZ, HUFF or stored; they come
+           out of order (the one at offset 0 last). Retail UG2 never has these. */
+        memset(raw, 0, dec);
+        for (long x = 0; x + 24 <= enc; ) {
+            const unsigned char *b = d + absoff + x;
+            uint32_t us = n2_u32(b + 4), cs = n2_u32(b + 8), oo = n2_u32(b + 12);
+            if (n2_u32(b) != 0x55441122u || cs < 24 || cs > (uint32_t)(enc - x) ||
+                oo > (uint32_t)dec || us > (uint32_t)dec - oo) break;
+            const unsigned char *q = b + 24; long qn = (long)cs - 24;
+            if (qn >= 16 && !memcmp(q, "JDLZ", 4)) n2_jdlz(q, (int)qn, raw + oo, (int)us);
+            else if (qn >= 20 && !memcmp(q, "HUFF", 4)) n2_huff(q + 16, qn - 16, raw + oo, us);
+            else memcpy(raw + oo, q, (size_t)(qn < (long)us ? qn : (long)us));
+            x += cs;
+        }
+        /* its texture header ends the payload (0x88 bytes): UG2's fields 4 bytes earlier --
+           w/h u16 at +0x1c/+0x1e, compression at +0x22 (same codes) */
+        long C = (long)dec - 0x88;
+        if (C < 0 || n2_u32(raw + C) != key) { free(raw); return 0; }
+        int cw = raw[C+0x1c] | raw[C+0x1d] << 8, ch = raw[C+0x1e] | raw[C+0x1f] << 8;
+        if (cw < 1 || ch < 1 || cw > 4096 || ch > 4096) { free(raw); return 0; }
+        cimg = (long)n2_u32(raw + C + 0x10);
+        /* rebuilt as UG2's header so the decoder below takes it unchanged */
+        hfe = 0x88 + 0x88;                                /* P = dec - hfe + 0x88 = C */
+        unsigned char h[0x28]; memcpy(h, raw + C, 0x24);
+        memset(h + 0x1c, 0, 0xc);
+        h[0x20] = (unsigned char)cw; h[0x21] = (unsigned char)(cw >> 8);
+        h[0x22] = (unsigned char)ch; h[0x23] = (unsigned char)(ch >> 8);
+        h[0x26] = raw[C+0x22];
+        if (C + 0x34 <= dec) memset(raw + C + 0x28, 0, 0xc);   /* order/usage/blend/wz: defaults */
+        memcpy(raw + C, h, 0x28);
     } else
         n2_jdlz(d + absoff, enc, raw, dec);
     /* Exact format from the embedded texture header (independent RE), replacing
@@ -4297,6 +4330,10 @@ static int n2_load_car_tex_by_key(const unsigned char *d, long len, uint32_t key
     int bpb = (t->dxtfmt == 1) ? 8 : 16;
     t->dxtlen = n2_mipbytes2(tw, th, bpb);
     if (t->dxtlen > (int)P) t->dxtlen = (int)P;
+    if (cimg > 0 && cimg < t->dxtlen) {       /* Carbon: only the levels it stores */
+        long base = (long)((tw+3)/4)*((th+3)/4)*bpb;
+        t->dxtlen = (int)(cimg > base ? cimg : base);
+    }
     t->dxt = (unsigned char *)malloc(t->dxtlen);
     N2_CT_OOM(t->dxt);
     memcpy(t->dxt, raw, t->dxtlen);

@@ -15,6 +15,15 @@ int main(int argc, char **argv) {
         unsigned char *t = n2_read_file(argv[2], &tl);
         if (t) nk = n2_car_tex_keys(t, tl, keys, 2048);
     }
+    if (getenv("CARPROBE_KEYS")) {
+        unsigned char *t = n2_read_file(argv[2], &tl);
+        for (int i = 0; i < nk; i++) {
+            N2Tex tx; int ok = n2_load_car_tex_by_key(t, tl, keys[i], &tx);
+            long sum = 0, cnt = 0;
+            if (ok && tx.rgb) for (long k = 0; k < (long)tx.w * tx.h; k++) { sum += tx.rgb[k*3] + tx.rgb[k*3+1] + tx.rgb[k*3+2]; cnt += 3; }
+            printf("  key %08x ok %d %dx%d dxt %d avg %ld%c", keys[i], ok, tx.w, tx.h, tx.dxtfmt, cnt ? sum / cnt : -1, 10);
+        }
+    }
     N2Scene s;
     n2_car_compact = getenv("CARPROBE_NATIVE") == NULL;
     int n = n2_load_car(d, len, &s, nk ? keys : NULL, nk, NULL);

@@ -126,6 +126,9 @@ static int drop_object(const char *nm)
 {
     size_t l = strlen(nm);
     if (strstr(nm, "_DAMAGE")) { g_st.dropped_damage++; return 1; }
+    /* a cabin steering wheel: UG2 cars have none, and its name ("WHEEL") would class it as
+       the road wheel (n2_car_category) */
+    if (strstr(nm, "STEERINGWHEEL") || strstr(nm, "STEERING_WHEEL")) { g_st.dropped_lod++; return 1; }
     if (l > 2 && nm[l - 2] == '_' && (nm[l - 1] == 'D' || nm[l - 1] == 'E')) { g_st.dropped_lod++; return 1; }
     for (const char *t = strstr(nm, "_T"); t; t = strstr(t + 1, "_T"))
         if (t[2] >= '0' && t[2] <= '9') { g_st.dropped_morph++; return 1; }
