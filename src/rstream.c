@@ -184,6 +184,7 @@ struct RsSec {
     int *texs; int ntex;       /* g_tex slots this section's meshes use */
     Uint32 t_queued, t_built;
     long bytes_gpu;
+    int up_next;               /* pages already on the GPU while state 3 (split upload) */
 };
 
 typedef struct { int number, npts; float lo[2], hi[2]; float *pts; } RsBound;
@@ -489,14 +490,26 @@ done:
     rs_unlock(&g_mx);
 }
 /* main: upload decoded textures within the budget */
+static double rs_worst_tex, rs_worst_tex_part[3]; static int rs_worst_tex_w, rs_worst_tex_h, rs_worst_tex_kind = '-';
+static long rs_st_slowtex;   /* texture uploads over 4 ms */
 static void rs_tex_upload(Uint64 deadline) {
     if (!g.ndec) return;   /* nothing decoded: no 8192-slot walk */
     for (int i = 0; i < RS_TEXCAP; i++) {
         if (g_tex[i].state != 2) continue;
         if (SDL_GetPerformanceCounter() > deadline) return;
         RsTex *e = &g_tex[i];
-        GLuint id = render_world_dxt_enabled() && e->t.dxt && e->t.dxtfmt
-                  ? upload_tpk_texture_to_gpu(&e->t) : (e->t.rgb ? upload_tex(&e->t) : 0);
+        Uint64 u0 = SDL_GetPerformanceCounter();
+        int isdxt = render_world_dxt_enabled() && e->t.dxt && e->t.dxtfmt;
+        extern double g_uptex_ms[3];
+        g_uptex_ms[0] = g_uptex_ms[1] = g_uptex_ms[2] = 0;
+        GLuint id = isdxt ? upload_tpk_texture_to_gpu(&e->t) : (e->t.rgb ? upload_tex(&e->t) : 0);
+        double ums = (double)(SDL_GetPerformanceCounter() - u0) * 1000.0 / (double)SDL_GetPerformanceFrequency();
+        if (ums > rs_worst_tex) {
+            rs_worst_tex = ums; rs_worst_tex_w = e->t.w; rs_worst_tex_h = e->t.h;
+            rs_worst_tex_kind = isdxt ? 'D' : e->t.alpha ? 'A' : 'R';
+            memcpy(rs_worst_tex_part, g_uptex_ms, sizeof rs_worst_tex_part);
+        }
+        if (ums > 4.0) rs_st_slowtex++;
         long nb = rs_tex_bytes(&e->t);
         free(e->t.rgb); free(e->t.alpha); free(e->t.dxt); memset(&e->t, 0, sizeof e->t);
         rs_lock(&g_mx);
@@ -877,7 +890,7 @@ static void rs_sec_free_all(RsSec *s) {
     }
     free(s->scen); s->scen = NULL; s->nscen = 0;
     free(s->texs); s->texs = NULL; s->ntex = 0;
-    s->bytes_gpu = 0;
+    s->bytes_gpu = 0; s->up_next = 0;
 }
 
 /* read() with the whole size at once: newlib's fread trickles through a small
@@ -1181,41 +1194,56 @@ static RsSolid *rs_solid(uint32_t hash) {
     return NULL;
 }
 /* GPU upload of a built section: 1 = done */
-static int rs_activate(RsSec *s) {
+/* hw1129s5: the frames over 34 ms left at native were CPU spikes of 10-40 ms
+   in the world pass (rstream_update + draw) as sections came in; one whole
+   section went up at once (glBufferData copies up to ~2 MB a page). Now page
+   by page against the frame's upload deadline: a section that does not fit
+   finishes on the next frames (still state 3, so nothing draws half of it).
+   rsactone.txt / OPENUG2_RSACTONE = the whole section in one frame. */
+static int rs_act_split = -1;
+static long rs_st_split;           /* activations that took more than one frame */
+static double rs_worst_act, rs_worst_upd, rs_worst_draw, rs_worst_cull;   /* worst single call / frame, per stats line */
+static double rs_worst_part[3];   /* the worst update's wanted list + unloads, texture uploads, the rest before them */
+static int rs_activate(RsSec *s, Uint64 deadline) {
     for (int k = 0; k < s->ntex; k++) { int st = g_tex[s->texs[k]].state; if (st != 3 && st != 4) return 0; }
-    long bytes = 0;
+    if (rs_act_split < 0) {
+        FILE *f = fopen("ux0:data/NFSU2/rsactone.txt", "rb");
+        rs_act_split = !(f || getenv("OPENUG2_RSACTONE"));
+        if (f) fclose(f);
+        printf("rstream: section upload %s%c", rs_act_split ? "page by page within the frame budget" : "whole section a frame (rsactone.txt)", 10);
+    }
     /* model pages go to the GPU only for instances left unbaked: an X library
        and a fully baked section draw from the bake pages alone (the X CPU copy
        stays for later bakes) */
     int models = rs_letter(s->number) != 24 && s->unbaked > 0;
-    for (int i = 0; i < s->npage && models; i++) {
-        RsPage *p = &s->page[i];
+    int np = models ? s->npage : 0, total = np + s->nbpage;
+    while (s->up_next < total) {
+        RsPage *p = s->up_next < np ? &s->page[s->up_next] : &s->bpage[s->up_next - np];
+        s->up_next++;
         if (!p->nv || !p->ni) continue;
         glGenBuffers(1, &p->vbo); glGenBuffers(1, &p->ibo);
         glBindBuffer(GL_ARRAY_BUFFER, p->vbo);
         glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)p->nv * (GLsizeiptr)sizeof(BatchedVertex), p->v, GL_STATIC_DRAW);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, p->ibo);
         glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)p->ni * 2, p->ix, GL_STATIC_DRAW);
-        bytes += (long)p->nv * (long)sizeof(BatchedVertex) + (long)p->ni * 2;
-    }
-    for (int i = 0; i < s->nbpage; i++) {
-        RsPage *p = &s->bpage[i];
-        if (!p->nv || !p->ni) continue;
-        glGenBuffers(1, &p->vbo); glGenBuffers(1, &p->ibo);
-        glBindBuffer(GL_ARRAY_BUFFER, p->vbo);
-        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)p->nv * (GLsizeiptr)sizeof(BatchedVertex), p->v, GL_STATIC_DRAW);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, p->ibo);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)p->ni * 2, p->ix, GL_STATIC_DRAW);
-        bytes += (long)p->nv * (long)sizeof(BatchedVertex) + (long)p->ni * 2;
+        s->bytes_gpu += (long)p->nv * (long)sizeof(BatchedVertex) + (long)p->ni * 2;
+        static int every = -1;   /* test aid: OPENUG2_RSSPLITTEST = one page a frame, always */
+        if (every < 0) every = getenv("OPENUG2_RSSPLITTEST") != NULL;
+        if (rs_act_split && s->up_next < total && (every || SDL_GetPerformanceCounter() >= deadline)) {
+            glBindBuffer(GL_ARRAY_BUFFER, 0); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+            static int lastn = -1;
+            if (lastn != s->number) { lastn = s->number; rs_st_split++; }
+            return 0;   /* the rest next frame */
+        }
     }
     glBindBuffer(GL_ARRAY_BUFFER, 0); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    s->up_next = 0;
     /* an X library keeps its CPU vertices: later sections bake from them */
     if (rs_letter(s->number) != 24) rs_sec_free_cpu(s);
     for (int i = 0; i < s->nmesh; i++) {
         RsMesh *m = &s->mesh[i];
         m->b.vbo = s->page[m->page].vbo; m->b.ibo = s->page[m->page].ibo;
     }
-    s->bytes_gpu = bytes;
     rs_register(s);
     s->state = 4;
     g.st_sec_up++;
@@ -1583,6 +1611,7 @@ void rstream_update(const float cam[3]) {
     if (!g.active) return;
     Uint64 f = SDL_GetPerformanceFrequency(), t0 = SDL_GetPerformanceCounter();
     Uint32 now = SDL_GetTicks();
+    Uint64 tz0 = 0, tz1 = 0;
     if (g.have_pos && now > g.t_pos) {
         float dt = (float)(now - g.t_pos) * 0.001f;
         for (int c = 0; c < 3; c++) {
@@ -1618,6 +1647,7 @@ void rstream_update(const float cam[3]) {
     static int frames;
     if (zone && (zone != g.zone || pz != g.pzone || ++frames >= 60)) {
         frames = 0;
+        tz0 = SDL_GetPerformanceCounter();
         int changed = zone != g.zone || pz != g.pzone;
         g.zone = zone; g.pzone = pz;
         rs_rebuild_wanted();
@@ -1632,11 +1662,14 @@ void rstream_update(const float cam[3]) {
                 if (st == 3 || st == 4) rs_unload(s);
             }
         }
+        tz1 = SDL_GetPerformanceCounter();
     }
     /* uploads: textures, then built sections, ~3 ms a frame (more while nothing is drawn yet) */
     int have4 = 0; for (int i = 0; i < g.nsec && !have4; i++) have4 = g.sec[i].state == 4 && rs_letter(g.sec[i].number) < 24;
     Uint64 budget = f * (have4 ? 3 : 30) / 1000, deadline = t0 + budget;
+    Uint64 tt0 = SDL_GetPerformanceCounter();
     rs_tex_upload(deadline);
+    Uint64 tt1 = SDL_GetPerformanceCounter();
     /* built sections (state 3) are rare: test the state first, read the clock
        only around real work (hwlog84: ~800 clock reads a frame were 1.7 ms) */
     int over = 0;
@@ -1650,7 +1683,11 @@ void rstream_update(const float cam[3]) {
             if (pass == 0 && rs_letter(s->number) < 24) continue;   /* X/Y/Z first */
             Uint64 a0 = SDL_GetPerformanceCounter();
             if (a0 >= deadline) { over = 1; break; }
-            if (rs_activate(s)) g.st_up_ms += (double)(SDL_GetPerformanceCounter() - a0) * 1000.0 / (double)f;
+            int done = rs_activate(s, deadline);
+            double ams = (double)(SDL_GetPerformanceCounter() - a0) * 1000.0 / (double)f;
+            if (done || s->up_next) g.st_up_ms += ams;
+            if (ams > rs_worst_act) rs_worst_act = ams;
+            if (!done && s->up_next) over = 1;   /* split: the rest next frame */
         }
     if (g.cold) {
         int left = 0;
@@ -1662,7 +1699,14 @@ void rstream_update(const float cam[3]) {
             g.cold = 0;
         }
     }
-    g.st_upd_ms += (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)f;
+    double ums = (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)f;
+    g.st_upd_ms += ums;
+    if (ums > rs_worst_upd) {
+        rs_worst_upd = ums;
+        rs_worst_part[0] = (double)(tz1 - tz0) * 1000.0 / (double)f;   /* wanted list + unloads */
+        rs_worst_part[1] = (double)(tt1 - tt0) * 1000.0 / (double)f;   /* texture uploads */
+        rs_worst_part[2] = (double)(tt0 - t0) * 1000.0 / (double)f - rs_worst_part[0];   /* zone search etc. */
+    }
 }
 
 /* the loading screen's wait (retail holds it until the TrackStreamer has
@@ -2239,8 +2283,11 @@ int rstream_draw(const RsDrawCtx *c) {
 
     /* stats, every 600 frames */
     g.st_draws += draws; g.st_inst += g_nrec; g.st_frames++;
-    g.st_draw_ms += (double)(t2 - t0) * 1000.0 / (double)f;
-    static double cull_ms; cull_ms += (double)(t1 - t0) * 1000.0 / (double)f;
+    double dms = (double)(t2 - t0) * 1000.0 / (double)f, cms = (double)(t1 - t0) * 1000.0 / (double)f;
+    g.st_draw_ms += dms;
+    static double cull_ms; cull_ms += cms;
+    if (dms > rs_worst_draw) rs_worst_draw = dms;
+    if (cms > rs_worst_cull) rs_worst_cull = cms;
     if (g.st_frames >= 600) {
         double F = (double)g.st_frames;
         int nact = 0, nbuilt = 0, nq = 0, nwant = 0, nmiss = 0; long gpu = 0;
@@ -2270,6 +2317,11 @@ int rstream_draw(const RsDrawCtx *c) {
         g.st_draws = g.st_inst = g.st_frames = 0; memset(g.st_cull, 0, sizeof g.st_cull);
         printf("rstream: decoded backlog %ld KB now, %ld KB peak, worker waited %ld ms, %ld uploads from loading frames\n",
                g.dec_bytes / 1024, g.dec_peak / 1024, g.st_dec_wait_ms, g.st_pump_up);
+        printf("rstream: worst frame of the last %d: update %.1f ms (wanted+unloads %.1f, textures %.1f, zones %.1f, one section upload %.1f ms), draw %.1f ms (cull %.1f) | sections split over frames %ld | worst texture %.1f ms (%c %dx%d: prep %.1f teximage %.1f mipmaps %.1f), %ld over 4 ms\n",
+               (int)F, rs_worst_upd, rs_worst_part[0], rs_worst_part[1], rs_worst_part[2], rs_worst_act, rs_worst_draw, rs_worst_cull, rs_st_split,
+               rs_worst_tex, rs_worst_tex_kind, rs_worst_tex_w, rs_worst_tex_h, rs_worst_tex_part[0], rs_worst_tex_part[1], rs_worst_tex_part[2], rs_st_slowtex);
+        rs_worst_tex = 0; rs_worst_tex_kind = '-';
+        rs_worst_upd = rs_worst_act = rs_worst_draw = rs_worst_cull = 0;
         g.st_draw_ms = g.st_upd_ms = g.st_up_ms = cull_ms = 0; g.st_tex_up = 0; g_st_mtxsw = g_st_texsw = g_st_ident = 0;
     }
     return draws;

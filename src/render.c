@@ -5165,7 +5165,12 @@ void render_prehalve_tex(N2Tex *t) {
 }
 #endif
 
+/* hw1129s5 slow-frame hunt: the last upload_tex call's parts (ms) for the
+   streamer's worst-upload log: 0 prep (halve + interleave), 1 glTexImage2D,
+   2 glGenerateMipmap */
+double g_uptex_ms[3];
 GLuint upload_tex(const N2Tex *t) {
+    Uint64 ut0 = SDL_GetPerformanceCounter(), ut1 = ut0, ut2 = ut0;
     GLuint id = 0; glGenTextures(1, &id); glBindTexture(GL_TEXTURE_2D, id);
     {   /* test aid: OPENUG2_TEXDUMP_ID=<GL id from a sim probe> saves that texture's pixels */
         const char *e = getenv("OPENUG2_TEXDUMP_ID");
@@ -5216,14 +5221,21 @@ GLuint upload_tex(const N2Tex *t) {
             px[p*4]=rgb[p*3]; px[p*4+1]=rgb[p*3+1];
             px[p*4+2]=rgb[p*3+2]; px[p*4+3]=alpha[p];
         }
+        ut1 = SDL_GetPerformanceCounter();
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,px);
         free(px);
-    } else
+    } else {
+        ut1 = SDL_GetPerformanceCounter();
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGB,w,h,0,GL_RGB,GL_UNSIGNED_BYTE,rgb);
+    }
 #ifdef __vita__
     free(half_rgb); free(half_alpha);
 #endif
+    ut2 = SDL_GetPerformanceCounter();
     glGenerateMipmap(GL_TEXTURE_2D);
+    {   double k = 1000.0 / (double)SDL_GetPerformanceFrequency();
+        g_uptex_ms[0] = (double)(ut1 - ut0) * k; g_uptex_ms[1] = (double)(ut2 - ut1) * k;
+        g_uptex_ms[2] = (double)(SDL_GetPerformanceCounter() - ut2) * k; }
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
