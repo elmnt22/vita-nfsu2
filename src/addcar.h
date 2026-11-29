@@ -27,6 +27,9 @@ int addcar_is_type(int type);            /* 1 = type is an add-on car */
    front end (brand NULL: UG2 has the make's logo); the logo cache path (shop.c builds it) */
 int addcar_logo(int i, const char **badge, const char **brand);
 const char *addcar_logo_file(void);
+/* C6: the car's own engine sound sweeps (accel, decel paths); layer 0 = the engine (MW's only
+   one), 1 = Carbon's exhaust. 0 = not an add-on car / no such layer. */
+int addcar_engine_gin(const char *name, int layer, char *acl, char *dcl, size_t cap);
 
 /* converts every car whose cache is missing or older (progress 0..1 for the loading
    screen); returns how many failed. Also done on demand by the first load of a car. */

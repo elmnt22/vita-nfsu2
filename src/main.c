@@ -2686,7 +2686,7 @@ static void car_load_sounds(const char *dataroot, const char *carname) {
     player_engine_sound_levels();   /* the engine slot / shift bank by the car's levels (0x4593b0, 0x45c376) */
     audio_hold(1);
     int ns = audio_load_ginsu_sweeps(dataroot, carname);
-    if (!ns) {
+    if (!ns && addcar_index(carname) < 0) {   /* an add-on car never takes a UG2 bank */
         int eb = audio_bank_for_car(carname);
         if (!audio_load_engine_bank(dataroot, eb)) audio_load_engine_bank(dataroot, 0);
     }
@@ -17800,7 +17800,7 @@ int main(int argc, char **argv) {
        pick), else the procedural synth. */
     int nsweep = audio_load_ginsu_sweeps(dataroot, carname);  LOAD_PUMP();
     int engbank = -1, nloops = 0;
-    if (!nsweep) {
+    if (!nsweep && addcar_index(carname) < 0) {   /* an add-on car never takes a UG2 bank */
         engbank = audio_bank_for_car(carname);
         nloops = audio_load_engine_bank(dataroot, engbank);
         if (!nloops && engbank != 0) { engbank = 0; nloops = audio_load_engine_bank(dataroot, 0); }

@@ -492,6 +492,84 @@ const char *addcar_logo_file(void)
     return p;
 }
 
+/* ---- C6 / F7 engine sound: each car's own recordings, never a UG2 stand-in ----
+   MW (speed.exe): pvehicle "engineaudio" -> the accel / decel Gnsu20 sweeps (engineaudio
+   2cee0a54 / 3a7c2f3d). Carbon (NFSC.exe 0x53b570): pvehicle 9c256c4c[engine level - 1]
+   -> caraudio, whose engine (layout +0) and exhaust (+0xc) engineaudio each name an
+   en_ / ex_ accel + decel sweep (E:/re-tools/vlt/audio/engmap.py, stock level). */
+typedef struct { const char *name, *acl, *dcl, *xacl, *xdcl; } AcEng;
+static const AcEng k_eng[] = {
+    { "911GT2", "mw/SOUND/ENGINE/GIN_POR_GT4R.gin", "mw/SOUND/ENGINE/GIN_POR_GT4R_DCL.gin", NULL, NULL },
+    { "911TURBO", "mw/SOUND/ENGINE/GIN_POR_996.gin", "mw/SOUND/ENGINE/GIN_POR_996_DCL.gin", NULL, NULL },
+    { "997S", "mw/SOUND/ENGINE/GIN_POR_996.gin", "mw/SOUND/ENGINE/GIN_POR_996_DCL.gin", NULL, NULL },
+    { "A4", "mw/SOUND/ENGINE/GIN_VR6_Jetta_M3.gin", "mw/SOUND/ENGINE/GIN_VW_Jetta_M3_DCL.gin", NULL, NULL },
+    { "BMWM3", "mw/SOUND/ENGINE/GIN_TVR_Cerbera.gin", "mw/SOUND/ENGINE/GIN_TVR_Cerbera_DCL.gin", NULL, NULL },
+    { "BMWM3GTR", "mw/SOUND/ENGINE/GIN_TVR_Cerbera.gin", "mw/SOUND/ENGINE/GIN_TVR_Cerbera_DCL.gin", NULL, NULL },
+    { "BMWM3GTRE46", "mw/SOUND/ENGINE/GIN_TVR_Cerbera.gin", "mw/SOUND/ENGINE/GIN_TVR_Cerbera_DCL.gin", NULL, NULL },
+    { "CAMARO", "mw/SOUND/ENGINE/GIN_MustSal_Ramp_V2_CD.gin", "mw/SOUND/ENGINE/GIN_Mustang_Saleen_DCL.gin", NULL, NULL },
+    { "CARRERAGT", "mw/SOUND/ENGINE/GIN_POR_Carrera_GT.gin", "mw/SOUND/ENGINE/GIN_POR_Carrera_GT_DCL.gin", NULL, NULL },
+    { "CAYMANS", "mw/SOUND/ENGINE/GIN_POR_996.gin", "mw/SOUND/ENGINE/GIN_POR_996_DCL.gin", NULL, NULL },
+    { "CLIO", "mw/SOUND/ENGINE/GIN_TVR_Tuscan.gin", "mw/SOUND/ENGINE/GIN_TVR_Tuscan_DCL.gin", NULL, NULL },
+    { "CLK500", "mw/SOUND/ENGINE/GIN_MBZ_SL65.gin", "mw/SOUND/ENGINE/GIN_MBZ_SL65_DCL.gin", NULL, NULL },
+    { "COBALTSS", "mw/SOUND/ENGINE/GIN_Protege_Ramp_Lev2_CD.gin", "mw/SOUND/ENGINE/GIN_Protege_Lev2_DCL.gin", NULL, NULL },
+    { "CORVETTE", "mw/SOUND/ENGINE/GIN_Corvette_Z06.gin", "mw/SOUND/ENGINE/GIN_Corvette_Z06_DCL.gin", NULL, NULL },
+    { "CORVETTEC6R", "mw/SOUND/ENGINE/GIN_Corv_z06_dyn.gin", "mw/SOUND/ENGINE/GIN_Corv_z06_dyn_DCL.gin", NULL, NULL },
+    { "CTS", "mw/SOUND/ENGINE/GIN_FordFocus_Road.gin", "mw/SOUND/ENGINE/GIN_Ford_Focus2_DCL.gin", NULL, NULL },
+    { "DB9", "mw/SOUND/ENGINE/GIN_DB9.gin", "mw/SOUND/ENGINE/GIN_DB9_DCL.gin", NULL, NULL },
+    { "ECLIPSEGT", "mw/SOUND/ENGINE/GIN_MitsEclipse_2000.gin", "mw/SOUND/ENGINE/GIN_Eclipse_2000_DCL.gin", NULL, NULL },
+    { "ELISE", "mw/SOUND/ENGINE/GIN_Lotus_Elise.gin", "mw/SOUND/ENGINE/GIN_Lotus_Elise_DCL.gin", NULL, NULL },
+    { "FORDGT", "mw/SOUND/ENGINE/GIN_Mustang_Drag.gin", "mw/SOUND/ENGINE/GIN_Mustang_Drag_DCL.gin", NULL, NULL },
+    { "GALLARDO", "mw/SOUND/ENGINE/GIN_Gallardo.gin", "mw/SOUND/ENGINE/GIN_Gallardo_DCL.gin", NULL, NULL },
+    { "GTI", "mw/SOUND/ENGINE/GIN_VW_Cabriolet.gin", "mw/SOUND/ENGINE/GIN_VW_Cab_DCL.gin", NULL, NULL },
+    { "IMPREZASTI06", "mw/SOUND/ENGINE/GIN_WRXSTi_Pull_09.gin", "mw/SOUND/ENGINE/GIN_WRX_STi_DCL.gin", NULL, NULL },
+    { "MONARO", "mw/SOUND/ENGINE/GIN_BMW_M5.gin", "mw/SOUND/ENGINE/GIN_BMW_M5_DCL.gin", NULL, NULL },
+    { "MURCIELAGO", "mw/SOUND/ENGINE/GIN_Murcielago.gin", "mw/SOUND/ENGINE/GIN_Murcielago_DCL.gin", NULL, NULL },
+    { "PUNTO", "mw/SOUND/ENGINE/GIN_Honda_S2000_APEX.gin", "mw/SOUND/ENGINE/GIN_HONDA_S2000_Apex_DCL.gin", NULL, NULL },
+    { "RX8SPEEDT", "mw/SOUND/ENGINE/GIN_RX8_Ramp_v1_CD.gin", "mw/SOUND/ENGINE/GIN_Mazda_RX8_DCL.gin", NULL, NULL },
+    { "SL500", "mw/SOUND/ENGINE/GIN_MBZ_CLK500.gin", "mw/SOUND/ENGINE/GIN_MBZ_CLK500_Dcl.gin", NULL, NULL },
+    { "SL65", "mw/SOUND/ENGINE/GIN_MBZ_SL65.gin", "mw/SOUND/ENGINE/GIN_MBZ_SL65_DCL.gin", NULL, NULL },
+    { "SLR", "mw/SOUND/ENGINE/GIN_MBZ_SLR.gin", "mw/SOUND/ENGINE/GIN_MBZ_SLR_DCL.gin", NULL, NULL },
+    { "VIPER", "mw/SOUND/ENGINE/GIN_Viper_B.gin", "mw/SOUND/ENGINE/GIN_Viper_B_DCL.gin", NULL, NULL },
+    { "300C", "carbon/SOUND/ENGINE/GIN/en_acl_85.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_85.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_72.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_72.gin" },
+    { "997GT3RS", "carbon/SOUND/ENGINE/GIN/en_acl_46.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_46.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_45.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_45.gin" },
+    { "997TT", "carbon/SOUND/ENGINE/GIN/en_acl_46.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_46.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_42.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_42.gin" },
+    { "BRERA", "carbon/SOUND/ENGINE/GIN/en_acl_25.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_25.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_09.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_09.gin" },
+    { "CAMARON", "carbon/SOUND/ENGINE/GIN/en_acl_85.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_85.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_82.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_82.gin" },
+    { "CCX", "carbon/SOUND/ENGINE/GIN/en_acl_85.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_85.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_65.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_65.gin" },
+    { "CHALLENGER71", "carbon/SOUND/ENGINE/GIN/en_acl_79.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_79.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_79.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_79.gin" },
+    { "CHALLENGERN", "carbon/SOUND/ENGINE/GIN/en_acl_85.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_85.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_72.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_72.gin" },
+    { "CHARGER06", "carbon/SOUND/ENGINE/GIN/en_acl_85.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_85.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_72.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_72.gin" },
+    { "CHARGER69", "carbon/SOUND/ENGINE/GIN/en_acl_79.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_79.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_79.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_79.gin" },
+    { "CHEVELLE", "carbon/SOUND/ENGINE/GIN/en_acl_76.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_76.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_76.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_76.gin" },
+    { "CORVETTEZ06", "carbon/SOUND/ENGINE/GIN/en_acl_85.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_85.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_72.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_72.gin" },
+    { "CUDA", "carbon/SOUND/ENGINE/GIN/en_acl_79.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_79.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_79.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_79.gin" },
+    { "EUROPA", "carbon/SOUND/ENGINE/GIN/en_acl_00.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_00.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_61.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_61.gin" },
+    { "JAGUARXK", "carbon/SOUND/ENGINE/GIN/en_acl_87.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_87.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_87.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_87.gin" },
+    { "LANCEREVO9", "carbon/SOUND/ENGINE/GIN/en_acl_83.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_83.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_83.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_83.gin" },
+    { "MAZDASPEED3", "carbon/SOUND/ENGINE/GIN/en_acl_83.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_83.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_33.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_33.gin" },
+    { "MR2", "carbon/SOUND/ENGINE/GIN/en_acl_84.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_84.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_84.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_84.gin" },
+    { "MURCIELAGO640", "carbon/SOUND/ENGINE/GIN/en_acl_62.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_62.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_62.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_62.gin" },
+    { "MUSTANGSHLBYN", "carbon/SOUND/ENGINE/GIN/en_acl_12.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_12.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_35.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_14.gin" },
+    { "MUSTANGSHLBYO", "carbon/SOUND/ENGINE/GIN/en_acl_76.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_76.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_76.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_76.gin" },
+    { "R32", "carbon/SOUND/ENGINE/GIN/en_acl_25.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_25.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_30.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_30.gin" },
+    { "R8", "carbon/SOUND/ENGINE/GIN/en_acl_62.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_62.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_62.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_62.gin" },
+    { "ROADRUNNER", "carbon/SOUND/ENGINE/GIN/en_acl_79.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_79.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_79.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_79.gin" },
+    { "ZONDA", "carbon/SOUND/ENGINE/GIN/en_acl_62.gin", "carbon/SOUND/ENGINE/GIN/en_dcl_62.gin", "carbon/SOUND/ENGINE/GIN/ex_acl_62.gin", "carbon/SOUND/ENGINE/GIN/ex_dcl_62.gin" },
+};
+int addcar_engine_gin(const char *name, int layer, char *acl, char *dcl, size_t cap)
+{
+    for (size_t k = 0; k < sizeof k_eng / sizeof *k_eng; k++) {
+        const AcEng *e = &k_eng[k];
+        if (strcmp(e->name, name)) continue;
+        const char *a = layer ? e->xacl : e->acl, *d = layer ? e->xdcl : e->dcl;
+        if (!a) return 0;
+        snprintf(acl, cap, "%s/%s", AC_RAW, a);
+        snprintf(dcl, cap, "%s/%s", AC_RAW, d);
+        return 1;
+    }
+    return 0;
+}
+
 /* ---- the car table ---- */
 static void put_str(unsigned char *r, int off, int cap, const char *s)
 {

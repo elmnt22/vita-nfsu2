@@ -3,6 +3,7 @@
 #include "music.h"
 #include "reverb.h"
 #include "carsfx.h"
+#include "addcar.h"
 #include <assert.h>
 #include <math.h>
 #include <ctype.h>
@@ -561,6 +562,20 @@ int audio_load_ginsu_sweeps(const char *dataroot, const char *carname) {
     }
     char dirp[512], up_car[64], up_f[256];
     snprintf(dirp, sizeof dirp, "%s/SOUND/ENGINE", dataroot);
+    if (addcar_index(carname) >= 0) {   /* an add-on car: its own game's sweeps or silence, never a UG2 stand-in */
+        char acl[640], dcl[640];
+        g_peng_lvl = g_peng_want;
+        g_engine.sample_mode = 0;
+        if (!addcar_engine_gin(carname, 0, acl, dcl, sizeof acl) || !gin_load(acl, &g->accel_sweep)) {
+            printf("engine sounds: %s: no own recordings (%s), engine silent\n", carname, acl);
+            return 0;
+        }
+        int ok = gin_load(dcl, &g->decel_sweep);
+        if (!ok) { g->decel_sweep = g->accel_sweep; g->decel_is_alias = 1; }
+        g->slot_lo = g->slot_hi = 0.0f;   /* the sweep's own recorded range */
+        printf("engine sounds: add-on %s: %s + %s\n", carname, acl, ok ? dcl : "(no decel)");
+        goto loaded;
+    }
     {   /* the game's own choice: car row x 4 + engine sound level -> engine slot */
         int slot = k_row_slot[car_audio_row(carname)][g_peng_want];
         g_peng_lvl = g_peng_want;
