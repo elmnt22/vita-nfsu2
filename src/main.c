@@ -27463,6 +27463,8 @@ int main(int argc, char **argv) {
                     pf_detail.road_reflection_updated = 1;
                     static int refl_logged;
                     if (!refl_logged++) printf("road reflection: first frame, %d world draws\n", rdraws);
+                    {   static long rsum; static int rn;   /* side-view cost, every 300 updates */
+                        rsum += rdraws; if (++rn == 300) { printf("road reflection: %.1f world draws per update\n", rsum / 300.0); rsum = rn = 0; } }
                 }
                 pf_refl_end(W, H);
                 render_scene_begin(W, H, render_scene_scale(W));
@@ -27792,6 +27794,9 @@ int main(int argc, char **argv) {
                     glUniform1f(rp.uFogDensity, g_dbg.fog_density);
                     glUniform1f(rp.uVColor, g_dbg.vcolor);
                     float eplanes[6][4]; world_view_planes(MVPe, eplanes);
+                    /* retail's env cube sees 64 m (EnvMapScreenZ, GC 0x8046e940); 120 m with noauxflags.txt */
+                    extern int rs_auxflags(void);
+                    const float ereach = rs_auxflags() ? 64.0f : 120.0f;
                     GLuint elast = (GLuint)-1; int edraws = 0;
                     for (int q = 0; q < ncand && edraws < 50; q++) {
                         const N2Batch *b = &wbatch[NEAR_K(q)];
@@ -27800,7 +27805,7 @@ int main(int argc, char **argv) {
                                  : eye[0] > b->bbox_max[0] ? eye[0]-b->bbox_max[0] : 0.0f;
                         float dy = eye[1] < b->bbox_min[1] ? b->bbox_min[1]-eye[1]
                                  : eye[1] > b->bbox_max[1] ? eye[1]-b->bbox_max[1] : 0.0f;
-                        if (dx*dx + dy*dy > 120.0f * 120.0f) continue;
+                        if (dx*dx + dy*dy > ereach * ereach) continue;
                         if (!world_box_in_view(eplanes, b->bbox_min, b->bbox_max)) continue;
                         if (b->tex != elast) {
                             if (b->tex) { glUniform1f(uUseTex, 1.0f); glBindTexture(GL_TEXTURE_2D, b->tex); }
@@ -27822,7 +27827,7 @@ int main(int argc, char **argv) {
                                          : eye[0] > b->bbox_max[0] ? eye[0]-b->bbox_max[0] : 0.0f;
                                 float dy = eye[1] < b->bbox_min[1] ? b->bbox_min[1]-eye[1]
                                          : eye[1] > b->bbox_max[1] ? eye[1]-b->bbox_max[1] : 0.0f;
-                                if (dx*dx + dy*dy > 120.0f * 120.0f) continue;
+                                if (dx*dx + dy*dy > ereach * ereach) continue;
                                 if (!world_box_in_view(eplanes, b->bbox_min, b->bbox_max)) continue;
                                 if (b->drawmode != lastm) {
                                     glBlendFunc(GL_SRC_ALPHA, b->drawmode == N2_DRAW_ADD ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
@@ -27844,7 +27849,7 @@ int main(int argc, char **argv) {
                         ac.rp = &rp; ac.MVP = MVPe; ac.cam = eye; ac.look = flook;
                         ac.hfov43 = 1.5707963f;
                         ac.planes = (const float (*)[4])eplanes;
-                        ac.aux = 1; ac.reach = 120.0f; ac.minz = -1e30f; ac.minh = 0.0f;
+                        ac.aux = 1; ac.reach = ereach; ac.minz = -1e30f; ac.minh = 0.0f;
                         ac.pix = 0.25f; ac.max_draws = 120;
                         edraws += rstream_draw(&ac);
                         glUniformMatrix4fv(uMVP, 1, GL_FALSE, MVPe); render_model(&rp, NULL);
@@ -27867,6 +27872,8 @@ int main(int argc, char **argv) {
                     if (cull) glEnable(GL_CULL_FACE);
                     vita_use_lite(0);
                     static int env_logged;
+                    {   static long esum; static int en;
+                        esum += edraws; if (++en == 300) { printf("car environment: %.1f world draws per face\n", esum / 300.0); esum = en = 0; } }
                     if (env_logged < 6) { env_logged++;
                         printf("car environment face %d: %d world draws\n", face, edraws); }
                 }

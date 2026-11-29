@@ -1961,6 +1961,16 @@ static int rs_mesh_class(const RsDrawCtx *c, const RsMesh *m, unsigned char md) 
          : md == N2_DRAW_CUTOUT ? 1 : m->reflect && c->refl_ready ? 0 : -1;
 }
 
+int rs_auxflags(void) {
+    static int on = -1;
+    if (on < 0) {
+        FILE *f = fopen("ux0:data/NFSU2/noauxflags.txt", "rb");
+        on = !f && !getenv("OPENUG2_NOAUXFLAGS"); if (f) fclose(f);
+        printf("side views: %s\n", on ? "retail scenery flags (0x40)" : "main view's flags (noauxflags.txt)");
+    }
+    return on;
+}
+
 int rstream_draw(const RsDrawCtx *c) {
     if (!g.active) return 0;
     Uint64 f = SDL_GetPerformanceFrequency(), t0 = SDL_GetPerformanceCounter();
@@ -1993,6 +2003,13 @@ int rstream_draw(const RsDrawCtx *c) {
        is left out: the port decides group members by its own selection above,
        as the tile build does (world_scenery.h) */
     K.cull = 0x02 | 0x08;
+    /* side views (road reflection, env faces): retail's SetupSceneryCullInfo
+       (GC 0x800c3c9c, PC 0x4888a0) adds 0x40 for a reflection / env view and
+       no 0x02 (not a player view), so only instances authored with 0x40 are
+       drawn there (31% of Bayview's) and the reflection-only pieces (0x02)
+       are. ux0:data/NFSU2/noauxflags.txt (sim: OPENUG2_NOAUXFLAGS) = the
+       main view's flags as before. */
+    if (aux && rs_auxflags()) K.cull = 0x08 | 0x40;
     g_nrec = g_nmtx = 0; g_ndef[0] = g_ndef[1] = g_ndef[2] = g_ndef[3] = 0; g_ntouched = 0;
     /* WhatSectionsShouldWeDraw */
     int zone = rs_find_zone(c->cam[0], c->cam[1]);
