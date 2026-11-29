@@ -1220,13 +1220,14 @@ SDL_GLContext SDL_GL_CreateContext(SDL_Window *w) {
             if (fd >= 0) { sceIoClose(fd); vglUseTripleBuffering(GL_FALSE); }
             printf("display: %s" "%c", fd >= 0 ? "double buffered, low latency (lowlat.txt)"
                                                     : "triple buffered", 10); }
-        /* scenes4.txt (A/B, perf review D 11): FBO render targets made for up
-           to 4 scenes a frame instead of 1 (the scene target is used twice on
-           rain frames, the bloom targets 2-3 times) */
+        /* perf review D 11: FBO render targets made for up to 4 scenes a frame
+           instead of 1 (the scene target is used twice on rain frames, the
+           bloom targets 2-3 times). HW 11-29: race 0.7% frames over 34 ms vs
+           1.2-2.2% without. scenes1.txt: the library default. */
         {   extern void vglSetupRenderTargetScenesNum(unsigned char min, unsigned char max);
-            SceUID fd = sceIoOpen("ux0:data/NFSU2/scenes4.txt", SCE_O_RDONLY, 0);
-            if (fd >= 0) { sceIoClose(fd); vglSetupRenderTargetScenesNum(1, 4);
-                           printf("vitaGL: FBO render targets for 1-4 scenes a frame (scenes4.txt)%c", 10); } }
+            SceUID fd = sceIoOpen("ux0:data/NFSU2/scenes1.txt", SCE_O_RDONLY, 0);
+            if (fd >= 0) sceIoClose(fd); else vglSetupRenderTargetScenesNum(1, 4);
+            printf("vitaGL: FBO render targets for %s%c", fd >= 0 ? "1 scene a frame (scenes1.txt)" : "1-4 scenes a frame", 10); }
         size_t bigleft = vita_bigblk_live() < BIGBLK_POOL ? BIGBLK_POOL - vita_bigblk_live() : 0;
         if (vglInitExtended(0x100000, g_disp_w, g_disp_h, 16 * 1024 * 1024 + (int)bigleft, SCE_GXM_MULTISAMPLE_NONE))
             printf("vitaGL: display fell back from %dx%d\n", g_disp_w, g_disp_h);

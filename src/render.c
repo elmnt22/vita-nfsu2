@@ -3835,11 +3835,13 @@ int render_scene_begin(int screen_w, int screen_h, float scale) {
         if (g_scene.fbo) { glDeleteFramebuffers(1, &g_scene.fbo); glDeleteTextures(1, &g_scene.tex);
                            glDeleteRenderbuffers(1, &g_scene.depth); g_scene.fbo = 0; }
 #if defined(__vita__) && !defined(OPENUG2_SIM_PRE_H)
-        /* fbotiled.txt (A/B, perf review D 7): the scene's colour surface tiled */
+        /* perf review D 7: the scene's colour surface tiled (HW 11-29: race
+           0.5-0.7% frames over 34 ms vs 1.2-2.2% linear; hwshot PNGs match).
+           nofbotiled.txt: linear. */
         extern void vglSetFramebufferTiling(GLboolean enable);
         static int tiled = -1;
-        if (tiled < 0) { FILE *tf = fopen("ux0:data/NFSU2/fbotiled.txt", "rb"); tiled = tf != NULL; if (tf) fclose(tf);
-                         if (tiled) printf("scene target: tiled colour surface (fbotiled.txt)\n"); }
+        if (tiled < 0) { FILE *tf = fopen("ux0:data/NFSU2/nofbotiled.txt", "rb"); tiled = tf == NULL; if (tf) fclose(tf);
+                         printf("scene target: %s colour surface\n", tiled ? "tiled" : "linear (nofbotiled.txt)"); }
         if (tiled) vglSetFramebufferTiling(GL_TRUE);
 #endif
         glGenTextures(1, &g_scene.tex);
