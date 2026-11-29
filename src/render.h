@@ -171,6 +171,8 @@ typedef struct {
                         Zero everywhere else; the car pass clears it. */
     GLint uHeadPos, uHeadForward, uHeadRight, uHeadUp, uHeadShape, uHeadGain, uHeadLow, uHeadColor;
     GLint uHeadShadow, uHeadShadowMap[2], uHeadShadowMVP;
+    GLint uUFlip;   /* vec4 (k, on, 0, 0): on = 1 mirrors U to k - u (rstream: an MW race
+                       barrier the race runs the other way round). 0 = off. */
 } RProg;
 
 typedef struct {

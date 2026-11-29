@@ -180,11 +180,12 @@ static const char *VS =
     GLSL_VS_HEADER
     "attribute vec3 aPos; attribute vec2 aUV; attribute vec3 aNor; attribute vec4 aColor;\n"
     "uniform mat4 uMVP; uniform mat4 uModel; varying vec2 vUV; varying vec3 vN; varying float vDepth;\n"
-    "varying vec3 vPos; varying vec4 vColor;\n"
+    "varying vec3 vPos; varying vec4 vColor; uniform vec4 uUFlip;\n"
     /* clip.w == view-space depth under a perspective projection, for world
        (P*V) and car (P*V*M) alike — no view matrix or extra uniforms needed.
-       NDC-drawn HUD quads have w==1, so fog leaves them alone. */
-    "void main(){ vUV=aUV; vN=(uModel*vec4(aNor,0.0)).xyz;\n"
+       NDC-drawn HUD quads have w==1, so fog leaves them alone.
+       uUFlip (k, on): on = 1 mirrors U to k - u (RProg.uUFlip), 0 leaves it. */
+    "void main(){ vUV=vec2(aUV.x+uUFlip.y*(uUFlip.x-2.0*aUV.x),aUV.y); vN=(uModel*vec4(aNor,0.0)).xyz;\n"
     "  vPos=(uModel*vec4(aPos,1.0)).xyz; vColor=aColor;\n"
     "  gl_Position=uMVP*vec4(aPos,1.0); vDepth=gl_Position.w; }\n";
 
@@ -918,7 +919,8 @@ static const char *VS_WORLD_LITE =
     "uniform mat4 uMVP; uniform mat4 uModel;\n"
     "uniform float uVColor, uAmbient, uDiffuse; uniform vec3 uLight;\n"
     "varying vec2 vUV; varying float vDepth; varying vec3 vLit;\n"
-    "void main(){ vUV=aUV;\n"
+    "uniform vec4 uUFlip;\n"   /* RProg.uUFlip */
+    "void main(){ vUV=vec2(aUV.x+uUFlip.y*(uUFlip.x-2.0*aUV.x),aUV.y);\n"
     "  vec3 N=normalize((uModel*vec4(aNor,0.0)).xyz);\n"
     "  float nl=max(dot(N,normalize(uLight)),0.0);\n"
     "  vec3 l=vec3((uAmbient+uDiffuse*nl)*1.35);\n"
@@ -949,7 +951,8 @@ static const char *VS_WORLD_REFL =
     "attribute vec3 aPos; attribute vec2 aUV; attribute vec3 aNor; attribute vec4 aColor;\n"
     "uniform mat4 uMVP; uniform mat4 uModel; varying vec2 vUV; varying vec3 vN; varying float vDepth;\n"
     "varying vec4 vColor; varying vec3 vRefl;\n"
-    "void main(){ vUV=aUV; vN=(uModel*vec4(aNor,0.0)).xyz; vColor=aColor;\n"
+    "uniform vec4 uUFlip;\n"   /* RProg.uUFlip */
+    "void main(){ vUV=vec2(aUV.x+uUFlip.y*(uUFlip.x-2.0*aUV.x),aUV.y); vN=(uModel*vec4(aNor,0.0)).xyz; vColor=aColor;\n"
     "  gl_Position=uMVP*vec4(aPos,1.0); vDepth=gl_Position.w;\n"
     "  vRefl=vec3(gl_Position.x+gl_Position.w, gl_Position.y+gl_Position.w, 2.0*gl_Position.w); }\n";
 static const char *FS_WORLD_LITE_REFLECT =
@@ -996,7 +999,8 @@ static const char *VS_WORLD_FAST =
     "attribute vec3 aPos; attribute vec2 aUV; attribute vec4 aColor;\n"
     "uniform mat4 uMVP; uniform float uFogDensity, uFogK, uFogFloor;\n"
     "varying vec2 vUV; varying vec3 vCol; varying vec2 vFog;\n"
-    "void main(){ vUV=aUV; vCol=aColor.rgb*2.0;\n"
+    "uniform vec4 uUFlip;\n"   /* RProg.uUFlip */
+    "void main(){ vUV=vec2(aUV.x+uUFlip.y*(uUFlip.x-2.0*aUV.x),aUV.y); vCol=aColor.rgb*2.0;\n"
     "  gl_Position=uMVP*vec4(aPos,1.0);\n"
     "  vFog=vec2(clamp(1.0-gl_Position.w*uFogDensity+uFogK,uFogFloor,1.0),\n"
     "            clamp(gl_Position.w*0.0009765625,0.0,1.0)); }\n";   /* y: DOF depth */
@@ -1021,7 +1025,8 @@ static const char *VS_WORLD_REFL_FAST =
     "attribute vec3 aPos; attribute vec2 aUV; attribute vec4 aColor;\n"
     "uniform mat4 uMVP; uniform float uFogDensity, uFogK, uFogFloor;\n"
     "varying vec2 vUV; varying vec4 vCol; varying vec2 vFog; varying vec3 vRefl;\n"
-    "void main(){ vUV=aUV; vCol=vec4(aColor.rgb*2.0,aColor.a);\n"
+    "uniform vec4 uUFlip;\n"   /* RProg.uUFlip */
+    "void main(){ vUV=vec2(aUV.x+uUFlip.y*(uUFlip.x-2.0*aUV.x),aUV.y); vCol=vec4(aColor.rgb*2.0,aColor.a);\n"
     "  gl_Position=uMVP*vec4(aPos,1.0);\n"
     "  vFog=vec2(clamp(1.0-gl_Position.w*uFogDensity+uFogK,uFogFloor,1.0),\n"
     "            clamp(gl_Position.w*0.0009765625,0.0,1.0));\n"
@@ -1093,7 +1098,7 @@ static const char *const g_variant_names[] = {
     "uAlphaTest", "uTextureAlpha", "uEmissiveTex", "uFresnel", "uClearcoat", "uFogK", "uFogFloor",
     "uCarFx", "uSH0", "uSH1", "uSH2", "uSH3", "uSH4", "uSH5", "uSH6", "uSH7", "uSH8", "uSH9",
     "uCDiffMin", "uCDiffRange", "uCSpecMin", "uCSpecRange", "uCPow", "uCEnvMin", "uCEnvRange",
-    "uDofW" };
+    "uDofW", "uUFlip" };
 
 static void variant_fs(int key, char *s, size_t cap) {
     int cut = key >= 10 && key < 18, bits = cut ? key - 10 : key;
@@ -1289,6 +1294,7 @@ RProg render_program(void) {
     r.uVista      = glGetUniformLocation(r.prog, "uVista");
     r.uAlphaTest  = glGetUniformLocation(r.prog, "uAlphaTest");
     r.uTextureAlpha = glGetUniformLocation(r.prog, "uTextureAlpha");
+    r.uUFlip = glGetUniformLocation(r.prog, "uUFlip");
     r.uEmissiveTex = glGetUniformLocation(r.prog, "uEmissiveTex");
     r.uFogColor   = glGetUniformLocation(r.prog, "uFogColor");
     r.uFogDensity = glGetUniformLocation(r.prog, "uFogDensity");

@@ -114,6 +114,7 @@ typedef struct RsSolid RsSolid;
 typedef struct {
     N2Batch b;                 /* vbo/ibo/ioff/index_count (+tex at draw) */
     float lo[3], hi[3];        /* model-space bounds */
+    float ulo, uhi;            /* its U range (a flipped race barrier mirrors over it) */
     int tex;                   /* slot in g_tex, -1 none */
     int page;                  /* build: the vertex page; GPU names after upload */
     unsigned char reflect, mat_exact, glow;
@@ -221,7 +222,7 @@ static struct {
     /* scenery groups (0x34107/0x34108 in the companion): the tile build's rule,
        world_scenery.h wg_selection_visible, for the current event and career stage */
     unsigned char *compdata; long complen; WGTable wgt; int wgt_ok;
-    WGSelection sel; int sel_on, sel_key[3];
+    WGSelection sel; int sel_on, sel_race, sel_key[3];
     /* textures */
     unsigned char *pin; long pinlen; N2Tpk tpk;
     int cold;                  /* started, its first area not in yet (rstream_cold) */
@@ -740,6 +741,7 @@ static void rs_build_solid(RsBuild *B, long beg, long end) {
         render_mesh_normals(m, nor);
         RsMesh *rm = &s->mesh[s->nmesh++]; memset(rm, 0, sizeof *rm);
         for (int c = 0; c < 3; c++) { rm->lo[c] = 1e30f; rm->hi[c] = -1e30f; }
+        rm->ulo = 1e30f; rm->uhi = -1e30f;
         int vb = p->nv;
 #ifdef OPENUG2_SIM_PRE_H
         {   /* test aid (simulator): OPENUG2_RS_KEYV=<texkey hex> logs that key's meshes' vertices (pos, uv, colour) */
@@ -765,6 +767,8 @@ static void rs_build_solid(RsBuild *B, long beg, long end) {
             if (m->vcol) memcpy(o->col, m->vcol + v * 4, 4);
             else o->col[0] = o->col[1] = o->col[2] = o->col[3] = 255;
             for (int c = 0; c < 3; c++) { if (q[c] < rm->lo[c]) rm->lo[c] = q[c]; if (q[c] > rm->hi[c]) rm->hi[c] = q[c]; }
+            if (q[3] < rm->ulo) rm->ulo = q[3];
+            if (q[3] > rm->uhi) rm->uhi = q[3];
         }
         free(nor);
         rm->b.ioff = (unsigned)(p->ni * 2);
@@ -1551,6 +1555,7 @@ void rstream_set_event(int event) {
     int eff = event;
     if (eff && !wg_event_group_present(&g.wgt, eff)) eff = 0;   /* no group of its own: unfiltered */
     if (eff && wg_selection_open(&g.wgt, eff, &g.sel)) g.sel_on = 1;
+    g.sel_race = eff > 0;   /* a race's selection: its reversed run mirrors 0x200 placements */
     g_sel_gen++;
     printf("rstream: scenery groups for event %d (career stage %d): %s, %d overrides\n",
            event, g_wg_career_stage, g.sel_on ? "selected" : "unfiltered", (int)g.sel.count);
@@ -1852,11 +1857,11 @@ static void rs_xbox(const float M[16], const float lo[3], const float hi[3], flo
     }
 }
 
-typedef struct { const RsSolid *s; int mtx; int state; } RsRec;   /* mtx: -1 identity, else index */
+typedef struct { const RsSolid *s; int mtx; int state; int flip; } RsRec;   /* mtx: -1 identity, else index */
 #define RS_MAXREC 6000
 static RsRec g_rec[RS_MAXREC]; static float g_mtx[RS_MAXREC][16]; static int g_nrec, g_nmtx;
 /* a deferred draw: one instanced mesh (mtx = its matrix) or one merged bake run (mtx -1) */
-typedef struct { const RsMesh *m; GLuint vbo, ibo; unsigned ioff, count; int mtx; unsigned char row; } RsDef;
+typedef struct { const RsMesh *m; GLuint vbo, ibo; unsigned ioff, count; int mtx; unsigned char row, flip; } RsDef;
 static RsScen *g_touched[512]; static int g_ntouched;
 #define RS_MAXDEF 8192
 static RsDef g_def[4][RS_MAXDEF]; static int g_ndef[4];   /* 0 reflect, 1 cutout, 2 blend/add, 3 glow */
@@ -1867,12 +1872,17 @@ typedef struct {
     int aux;
 } RsCull;
 
-/* groups + smackable props, per instance, once per selection (bsearches) */
+/* groups + smackable props, per instance, once per selection (bsearches):
+   1 hidden (group), 2 a smokeable prop, 4 drawn with its artwork mirrored --
+   an MW race barrier the race runs the other way round (xpcity.c '*',
+   world_tiles.c wt_flip_artwork; GitHub #47 follow-up: the retail streamer
+   never mirrored them, so their arrows pointed MW's way again) */
 static void rs_hide_fill(RsScen *sc) {
     for (int i = 0; i < sc->ninst; i++) {
         unsigned char h = 0;
         if (g.sel_on && !wg_selection_visible(&g.sel, (unsigned)sc->number, (unsigned)i)) h = 1;   /* the tiles' rule */
         else if (smk_is_prop((unsigned)sc->number, (unsigned)i)) h = 2;   /* smokeable.c draws, hits and smashes those */
+        else if (g.sel_on && wg_selection_flipped(&g.sel, (unsigned)sc->number, (unsigned)i, g.sel_race)) h = 4;
         sc->hide[i] = h;
     }
     sc->hide_gen = g_sel_gen;
@@ -1917,7 +1927,8 @@ static void rs_draw_instance(RsCull *K, RsScen *sc, int ii, int state) {
     /* 1 precull */
     if (K->cell >= 0 && in->pre >= 0 && (sc->pre[in->pre * 0x80 + (K->cell >> 3)] >> (K->cell & 7) & 1)) { g.st_cull[0]++; return; }
     /* scenery groups / props (the port's rules, not the 0x10 exclusion bit) */
-    if (sc->hide[ii]) { g.st_cull[sc->hide[ii] == 1 ? 7 : 6]++; return; }
+    if (sc->hide[ii] & 3) { g.st_cull[sc->hide[ii] == 1 ? 7 : 6]++; return; }
+    int flip = sc->hide[ii] == 4;
     if (K->aux) {   /* an auxiliary view: near, and standing up where asked */
         const RsDrawCtx *c = K->c;
         if (in->hi[2] < c->minz || in->hi[2] - in->lo[2] < c->minh) return;
@@ -1943,7 +1954,7 @@ static void rs_draw_instance(RsCull *K, RsScen *sc, int ii, int state) {
     }
     if (pixels < 17) { g.st_cull[3]++; return; }   /* < 2, then the main view's 17 */
     /* 5 LOD */
-    if (sc->bk && sc->bk[ii]) {   /* baked: mark it; the bake runs draw it */
+    if (sc->bk && sc->bk[ii]) {   /* baked: mark it; the bake runs draw it (0x10: mirrored, its pieces one by one) */
         const RsSolid *a = sc->bm[info][0], *b = sc->bm[info][1];
         float fb = 0.0f;
         if (a) {
@@ -1956,7 +1967,7 @@ static void rs_draw_instance(RsCull *K, RsScen *sc, int ii, int state) {
             if (g_ntouched >= 512) { g.st_cull[5]++; return; }
             g_touched[g_ntouched++] = sc; sc->touched = 1;
         }
-        sc->vis[ii] = (unsigned char)(lod + 1);
+        sc->vis[ii] = (unsigned char)((lod + 1) | (flip ? 0x10 : 0));
         g.st_binst++;
         return;
     }
@@ -1979,7 +1990,7 @@ static void rs_draw_instance(RsCull *K, RsScen *sc, int ii, int state) {
     if (!so->nm) return;
     if (g_nrec >= RS_MAXREC) { g.st_cull[5]++; return; }
     RsRec *r = &g_rec[g_nrec++];
-    r->s = so; r->state = state; r->mtx = -1;
+    r->s = so; r->state = state; r->mtx = -1; r->flip = flip;
     if (!(flags & 0x100)) {
         float *M = g_mtx[g_nmtx];
         M[3] = M[7] = M[11] = 0.0f; M[15] = 1.0f;
@@ -2037,6 +2048,14 @@ static void rs_set_mtx(const RsDrawCtx *c, int mtx) {
         glUniformMatrix4fv(c->rp->uMVP, 1, GL_FALSE, M2); render_model(c->rp, g_mtx[mtx]);
     }
     g_lastmtx = mtx;
+}
+/* RProg.uUFlip for the next draw: a mirrored instance's mesh, over its own U range */
+static int g_lastflip;
+static void rs_set_flip(const RsDrawCtx *c, const RsMesh *m, int flip) {
+    if (!flip && !g_lastflip) return;
+    if (flip) glUniform4f(c->rp->uUFlip, m->ulo + m->uhi, 1.0f, 0.0f, 0.0f);   /* 4f: the variant shim's */
+    else glUniform4f(c->rp->uUFlip, 0.0f, 0.0f, 0.0f, 0.0f);
+    g_lastflip = flip;
 }
 static void rs_def_batch(const RsDef *d, N2Batch *b) {
     *b = d->m->b; b->vbo = d->vbo; b->ibo = d->ibo; b->ioff = d->ioff; b->index_count = d->count;
@@ -2210,7 +2229,7 @@ int rstream_draw(const RsDrawCtx *c) {
 
     /* draw: opaque now (instance order), the rest deferred into retail's order */
     int draws = 0;
-    g_lasttex = (GLuint)-1; g_lastmtx = -2; g_lastcut = 0;
+    g_lasttex = (GLuint)-1; g_lastmtx = -2; g_lastcut = 0; g_lastflip = 1;
     glUniform1f(c->rp->uAlphaTest, 0.0f);
     for (int r = 0; r < g_nrec; r++) {
         const RsRec *R = &g_rec[r]; const RsSolid *so = R->s;
@@ -2254,11 +2273,11 @@ int rstream_draw(const RsDrawCtx *c) {
                 if (g_ndef[q] < RS_MAXDEF) {
                     RsDef *d = &g_def[q][g_ndef[q]++]; d->m = m; d->vbo = m->b.vbo; d->ibo = m->b.ibo;
                     d->ioff = m->b.ioff; d->count = m->b.index_count; d->mtx = R->mtx;
-                    d->row = q == 2 && m->tex >= 0 ? g_tex[m->tex].order : 0;
+                    d->row = q == 2 && m->tex >= 0 ? g_tex[m->tex].order : 0; d->flip = (unsigned char)R->flip;
                 }
                 continue;
             }
-            rs_set_mtx(c, R->mtx);
+            rs_set_mtx(c, R->mtx); rs_set_flip(c, m, R->flip);
             rs_bind_tex(c, m, &m->b);
             draw_batch(&m->b); draws++; g_st_ident += R->mtx < 0;
         }
@@ -2267,12 +2286,13 @@ int rstream_draw(const RsDrawCtx *c) {
        one index range */
     for (int t = 0; t < g_ntouched; t++) {
         RsScen *sc = g_touched[t];
-        const RsPiece *run = NULL; unsigned rcount = 0;
+        const RsPiece *run = NULL; unsigned rcount = 0; int rflip = 0;
         for (int q = 0; q <= sc->npc; q++) {
             const RsPiece *pc = q < sc->npc ? &sc->pc[q] : NULL;
-            int on = pc && sc->vis[pc->inst] == pc->lod + 1;
+            int pv = pc ? sc->vis[pc->inst] : 0, pf = pv >> 4;
+            int on = pc && (pv & 0xf) == pc->lod + 1;
             if (on) g.st_bpieces++;
-            if (run && on && pc->page == run->page && pc->ioff == run->ioff + rcount * 2 && rs_piece_same(pc->src, run->src)) {
+            if (run && on && !pf && !rflip && pc->page == run->page && pc->ioff == run->ioff + rcount * 2 && rs_piece_same(pc->src, run->src)) {
                 rcount += pc->count; continue;
             }
             if (run) {   /* flush */
@@ -2296,19 +2316,19 @@ int rstream_draw(const RsDrawCtx *c) {
                     if (cq >= 0) {
                         if (g_ndef[cq] < RS_MAXDEF) {
                             RsDef *d = &g_def[cq][g_ndef[cq]++]; d->m = m; d->vbo = bp->vbo; d->ibo = bp->ibo;
-                            d->ioff = run->ioff; d->count = rcount; d->mtx = -1;
+                            d->ioff = run->ioff; d->count = rcount; d->mtx = -1; d->flip = (unsigned char)rflip;
                             d->row = cq == 2 && m->tex >= 0 ? g_tex[m->tex].order : 0;
                         }
                     } else if (cq == -1) {
                         N2Batch b = m->b; b.vbo = bp->vbo; b.ibo = bp->ibo; b.ioff = run->ioff; b.index_count = rcount;
-                        rs_set_mtx(c, -1); rs_bind_tex(c, m, &b);
+                        rs_set_mtx(c, -1); rs_set_flip(c, m, rflip); rs_bind_tex(c, m, &b);
                         draw_batch(&b); draws++; g_st_ident++;
                     }
                     g.st_bruns++;
                 }
                 run = NULL;
             }
-            if (on) { run = pc; rcount = pc->count; }
+            if (on) { run = pc; rcount = pc->count; rflip = pf; }
         }
         memset(sc->vis, 0, (size_t)sc->ninst); sc->touched = 0;
     }
@@ -2317,7 +2337,7 @@ int rstream_draw(const RsDrawCtx *c) {
         vita_set_reflect(1);
         for (int q = 0; q < g_ndef[0]; q++) {
             const RsDef *d = &g_def[0][q]; N2Batch b; rs_def_batch(d, &b);
-            rs_set_mtx(c, d->mtx); rs_bind_tex(c, d->m, &b); draw_batch(&b); draws++;
+            rs_set_mtx(c, d->mtx); rs_set_flip(c, d->m, d->flip); rs_bind_tex(c, d->m, &b); draw_batch(&b); draws++;
         }
         vita_set_reflect(0);
     }
@@ -2357,7 +2377,7 @@ int rstream_draw(const RsDrawCtx *c) {
         glUniform1f(c->rp->uAlphaTest, 1.0f);
         for (int q = 0; q < g_ndef[1]; q++) {
             const RsDef *d = &g_def[1][q]; N2Batch b; rs_def_batch(d, &b);
-            rs_set_mtx(c, d->mtx); rs_bind_tex(c, d->m, &b); draw_batch(&b); draws++;
+            rs_set_mtx(c, d->mtx); rs_set_flip(c, d->m, d->flip); rs_bind_tex(c, d->m, &b); draw_batch(&b); draws++;
         }
         glUniform1f(c->rp->uAlphaTest, 0.0f);
     }
@@ -2379,7 +2399,7 @@ int rstream_draw(const RsDrawCtx *c) {
                     lastadd = add;
                 }
                 N2Batch b; rs_def_batch(d, &b);
-                rs_set_mtx(c, d->mtx); rs_bind_tex(c, d->m, &b); draw_batch(&b); draws++;
+                rs_set_mtx(c, d->mtx); rs_set_flip(c, d->m, d->flip); rs_bind_tex(c, d->m, &b); draw_batch(&b); draws++;
             }
         glUniform3fv(c->rp->uFogColor, 1, bfog);
         glUniform1f(c->rp->uTextureAlpha, 0.0f);
@@ -2394,7 +2414,7 @@ int rstream_draw(const RsDrawCtx *c) {
         glDepthMask(GL_FALSE); glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE);
         for (int q = 0; q < g_ndef[3]; q++) {
             const RsDef *d = &g_def[3][q]; N2Batch b; rs_def_batch(d, &b);
-            rs_set_mtx(c, d->mtx);
+            rs_set_mtx(c, d->mtx); rs_set_flip(c, d->m, d->flip);
             rs_bind_tex(c, d->m, &b);
             GLuint t = b.tex;
             glUniform1f(c->rp->uUnlit, t ? 0 : 1); glUniform1f(c->rp->uEmissiveTex, t ? 1 : 0);
@@ -2411,7 +2431,7 @@ int rstream_draw(const RsDrawCtx *c) {
         glDepthMask(GL_TRUE); glDisable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     }
-    rs_set_mtx(c, -1);
+    rs_set_mtx(c, -1); rs_set_flip(c, NULL, 0);
     if (aux) {
         memcpy(g.st_cull, aux_cull, sizeof aux_cull);
         g.st_binst = aux_b[0]; g.st_bruns = aux_b[1]; g.st_bpieces = aux_b[2];
