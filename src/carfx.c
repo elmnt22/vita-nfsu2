@@ -320,11 +320,40 @@ int carfx_sh_revision(float sh[10][4], const float pos[3], const float camfwd[3]
         while (k > 0 && bestd[k - 1] > d2) { best[k] = best[k - 1]; bestd[k] = bestd[k - 1]; k--; }
         best[k] = i; bestd[k] = d2;
     }
+    /* GitHub #47 (11-29, "very bright/white light outlines on cars" in URL
+       races): a URL gantry puts 8 streetlights (0x969696, r_in 10 m) within
+       10 m of the car, 8 x 0.44 per channel, and the specular term saturates
+       the paint white. The city's streets overlap ~3. The summed track light
+       (colour x weight, its brightest channel) is held to g_track_cap, 3 full
+       streetlights, so the city reads as before and a gantry no longer burns
+       the car white. carlightfull.txt: no cap (the weights as decoded). */
+    static float g_track_cap = -1.0f;
+    if (g_track_cap < 0.0f) {
+        FILE *f = fopen("ux0:data/NFSU2/carlightfull.txt", "rb");
+        const char *e = getenv("OPENUG2_CARLIGHT_CAP");   /* sim A/B */
+        g_track_cap = f ? 0.0f : e ? (float)atof(e) : 1.32f;
+        if (f) fclose(f);
+        printf("car light: track lights %s (carlightfull.txt)\n", g_track_cap > 0.0f ? "capped at 3 streetlights" : "uncapped");
+    }
+    float tsum = 0.0f;
+    for (int j = 0; g_track_cap > 0.0f && j < nb; j++) {
+        const CarFxLight *L = (const CarFxLight *)(base + (size_t)best[j] * (size_t)stride);
+        float d2 = bestd[j], ri2 = L->r_in * L->r_in, ro2 = L->r_out * L->r_out;
+        float w = d2 <= ri2 || ro2 <= ri2 ? 1.0f : 1.0f - (d2 - ri2) / (ro2 - ri2);
+        unsigned m = L->rgba & 0xffu;
+        if ((L->rgba >> 8 & 0xffu) > m) m = L->rgba >> 8 & 0xffu;
+        if ((L->rgba >> 16 & 0xffu) > m) m = L->rgba >> 16 & 0xffu;
+        tsum += 0.75f * w * (float)m / 255.0f;
+    }
+    float tscale = g_track_cap > 0.0f && tsum > g_track_cap ? g_track_cap / tsum : 1.0f;
+    static int dbg = -1, dbgn;
+    if (dbg < 0) dbg = getenv("OPENUG2_CARLIGHT_LOG") != NULL;
+    if (dbg && nb >= 2 && (dbgn++ % 20) == 0) printf("carlight: %d lights, sum %.2f scale %.2f\n", nb, tsum, tscale);
     for (int j = 0; j < nb; j++) {
         const CarFxLight *L = (const CarFxLight *)(base + (size_t)best[j] * (size_t)stride);
         float d2 = bestd[j], ri2 = L->r_in * L->r_in, ro2 = L->r_out * L->r_out;
         float w = d2 <= ri2 || ro2 <= ri2 ? 1.0f : 1.0f - (d2 - ri2) / (ro2 - ri2);
-        float k = 0.75f * w / 255.0f;
+        float k = 0.75f * w * tscale / 255.0f;
         sh_light(sh, (float)(L->rgba & 0xffu) * k, (float)(L->rgba >> 8 & 0xffu) * k,
                  (float)(L->rgba >> 16 & 0xffu) * k,
                  L->pos[0] - pos[0], L->pos[1] - pos[1], L->pos[2] - pos[2]);
