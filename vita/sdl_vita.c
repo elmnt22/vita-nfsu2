@@ -1193,7 +1193,7 @@ static void vita_trophy_setup(void) {
     printf("trophy: system ready (%s, setup 0x%08X, %u on the system)\n", comm_id, (unsigned)r, (unsigned)cnt);
 }
 
-int render_native(void);   /* src/render.c: native.txt */
+int render_native(void);   /* src/render.c: default on, res720.txt off */
 SDL_GLContext SDL_GL_CreateContext(SDL_Window *w) {
     (void)w;
     if (!g_gl_ready) {
@@ -1206,11 +1206,15 @@ SDL_GLContext SDL_GL_CreateContext(SDL_Window *w) {
         /* Small legacy pool (the engine is shader-only); keep 16 MB of RAM free.
            vglInit* does not report success: GL_TRUE only means the display
            fell back to a smaller resolution than requested. */
-        /* native.txt (3D at 960x544, render_native) needs the full display too */
-        {   SceUID fd = sceIoOpen("ux0:data/NFSU2/display960.txt", SCE_O_RDONLY, 0);
-            if (fd < 0) fd = sceIoOpen("ux0:data/NFSU2/native.txt", SCE_O_RDONLY, 0);
-            if (fd >= 0) sceIoClose(fd);
-            else { g_disp_w = 720; g_disp_h = 408; } }
+        /* the native 3D (render_native, default) needs the full display; with
+           res720.txt the display is 720x408 too unless display960.txt */
+        {   SceUID fd = sceIoOpen("ux0:data/NFSU2/res720.txt", SCE_O_RDONLY, 0);
+            if (fd >= 0) {
+                sceIoClose(fd);
+                fd = sceIoOpen("ux0:data/NFSU2/display960.txt", SCE_O_RDONLY, 0);
+                if (fd >= 0) sceIoClose(fd);
+                else { g_disp_w = 720; g_disp_h = 408; }
+            } }
         /* leave the big-block pool (less what is already taken) to the kernel */
         /* lowlat.txt: double buffering. Triple buffering lets one finished
            frame wait in the display queue behind the one on screen (the CPU

@@ -3811,16 +3811,17 @@ composite:;  /* screen = treatment(dof(scene)) + G */
     return 1;
 }
 
-/* 3D scale for a screen W wide: 720 / W (3D at 720x408), or 1 when
-   ux0:data/NFSU2/native.txt (sim: OPENUG2_NATIVE) asks for the 3D at the
-   full 960x544 (the display is then 960x544 too, sdl_vita.c). */
+/* 3D scale for a screen W wide: 1 (the 3D at the full 960x544, the default
+   since 11-29: HW s14 held 30 fps at native, <=0.8% frames over 34 ms), or
+   720 / W when ux0:data/NFSU2/res720.txt (sim: OPENUG2_RES720) asks for the
+   old 720x408 3D (the display is then 720x408 too, sdl_vita.c). */
 static int g_native = -1;
 int render_native(void) {
     if (g_native < 0) {
-        FILE *f = fopen("ux0:data/NFSU2/native.txt", "rb");
-        g_native = f != NULL || getenv("OPENUG2_NATIVE") != NULL;   /* env: the sim */
+        FILE *f = fopen("ux0:data/NFSU2/res720.txt", "rb");
+        g_native = !(f != NULL || getenv("OPENUG2_RES720") != NULL);   /* env: the sim */
         if (f) fclose(f);
-        printf("3D resolution: %s\n", g_native ? "native 960x544 (native.txt)" : "720x408");
+        printf("3D resolution: %s\n", g_native ? "native 960x544" : "720x408 (res720.txt)");
     }
     return g_native;
 }
