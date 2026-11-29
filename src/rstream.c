@@ -184,7 +184,7 @@ struct RsSec {
     int *texs; int ntex;       /* g_tex slots this section's meshes use */
     Uint32 t_queued, t_built;
     long bytes_gpu;
-    int up_next;               /* pages already on the GPU while state 3 (split upload) */
+    int cp_state; unsigned cp_mark;   /* 1: GPU copies queued up to cp_mark (state 3, not drawn yet) */
 };
 
 typedef struct { int number, npts; float lo[2], hi[2]; float *pts; } RsBound;
@@ -890,7 +890,7 @@ static void rs_sec_free_all(RsSec *s) {
     }
     free(s->scen); s->scen = NULL; s->nscen = 0;
     free(s->texs); s->texs = NULL; s->ntex = 0;
-    s->bytes_gpu = 0; s->up_next = 0;
+    s->bytes_gpu = 0; s->cp_state = 0;
 }
 
 /* read() with the whole size at once: newlib's fread trickles through a small
@@ -1194,50 +1194,73 @@ static RsSolid *rs_solid(uint32_t hash) {
     return NULL;
 }
 /* GPU upload of a built section: 1 = done */
-/* hw1129s5: the frames over 34 ms left at native were CPU spikes of 10-40 ms
-   in the world pass (rstream_update + draw) as sections came in; one whole
-   section went up at once (glBufferData copies up to ~2 MB a page). Now page
-   by page against the frame's upload deadline: a section that does not fit
-   finishes on the next frames (still state 3, so nothing draws half of it).
-   rsactone.txt / OPENUG2_RSACTONE = the whole section in one frame. */
-static int rs_act_split = -1;
-static long rs_st_split;           /* activations that took more than one frame */
+/* hw1129s5/s6: the frames over 34 ms left at native were CPU spikes in the
+   world pass as sections came in. hw1129s6 timed them: one page's
+   glBufferData was 10-17 ms (vitaGL copies the vertices into GPU memory on
+   the calling thread, ~7 us/KB -- the same cost PERF_PLAN P2.3 moved off the
+   frame thread for the tile batches). Now as there: the frame thread only
+   allocates (glBufferData with no data + the buffer's address) and the GPU
+   copy worker (cores 1-2, vita_copy_push) fills it; the section stays built
+   (state 3, not drawn) until those copies have passed, then registers.
+   rsactone.txt / OPENUG2_RSACTONE = the copies inside glBufferData again. */
+static int rs_act_async = -1;
+static long rs_st_async;           /* sections uploaded through the copy worker */
 static double rs_worst_act, rs_worst_upd, rs_worst_draw, rs_worst_cull;   /* worst single call / frame, per stats line */
-static double rs_worst_part[3];   /* the worst update's wanted list + unloads, texture uploads, the rest before them */
+static double rs_worst_part[4];   /* the worst update's wanted list, texture uploads, the rest before them, unloads */
+extern void vita_copy_push(void *dst, const void *src, unsigned n);
+extern unsigned vita_copy_mark(void);
+extern int vita_copy_passed(unsigned mark);
 static int rs_activate(RsSec *s, Uint64 deadline) {
+    (void)deadline;
     for (int k = 0; k < s->ntex; k++) { int st = g_tex[s->texs[k]].state; if (st != 3 && st != 4) return 0; }
-    if (rs_act_split < 0) {
+    if (rs_act_async < 0) {
         FILE *f = fopen("ux0:data/NFSU2/rsactone.txt", "rb");
-        rs_act_split = !(f || getenv("OPENUG2_RSACTONE"));
+        rs_act_async = !(f || getenv("OPENUG2_RSACTONE"));
         if (f) fclose(f);
-        printf("rstream: section upload %s%c", rs_act_split ? "page by page within the frame budget" : "whole section a frame (rsactone.txt)", 10);
+        printf("rstream: section upload %s%c", rs_act_async ? "copied on the GPU copy worker" : "copied in glBufferData (rsactone.txt)", 10);
     }
     /* model pages go to the GPU only for instances left unbaked: an X library
        and a fully baked section draw from the bake pages alone (the X CPU copy
        stays for later bakes) */
     int models = rs_letter(s->number) != 24 && s->unbaked > 0;
     int np = models ? s->npage : 0, total = np + s->nbpage;
-    while (s->up_next < total) {
-        RsPage *p = s->up_next < np ? &s->page[s->up_next] : &s->bpage[s->up_next - np];
-        s->up_next++;
+    if (s->cp_state == 1) {   /* copies queued: done yet? */
+        if (!vita_copy_passed(s->cp_mark)) return 0;
+        s->cp_state = 0;
+        goto finish;
+    }
+    for (int i = 0; i < total; i++) {
+        RsPage *p = i < np ? &s->page[i] : &s->bpage[i - np];
         if (!p->nv || !p->ni) continue;
+        GLsizeiptr vb = (GLsizeiptr)p->nv * (GLsizeiptr)sizeof(BatchedVertex), ib = (GLsizeiptr)p->ni * 2;
         glGenBuffers(1, &p->vbo); glGenBuffers(1, &p->ibo);
         glBindBuffer(GL_ARRAY_BUFFER, p->vbo);
-        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)p->nv * (GLsizeiptr)sizeof(BatchedVertex), p->v, GL_STATIC_DRAW);
+        glBufferData(GL_ARRAY_BUFFER, vb, rs_act_async ? NULL : p->v, GL_STATIC_DRAW);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, p->ibo);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)p->ni * 2, p->ix, GL_STATIC_DRAW);
-        s->bytes_gpu += (long)p->nv * (long)sizeof(BatchedVertex) + (long)p->ni * 2;
-        static int every = -1;   /* test aid: OPENUG2_RSSPLITTEST = one page a frame, always */
-        if (every < 0) every = getenv("OPENUG2_RSSPLITTEST") != NULL;
-        if (rs_act_split && s->up_next < total && (every || SDL_GetPerformanceCounter() >= deadline)) {
-            glBindBuffer(GL_ARRAY_BUFFER, 0); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-            static int lastn = -1;
-            if (lastn != s->number) { lastn = s->number; rs_st_split++; }
-            return 0;   /* the rest next frame */
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, ib, rs_act_async ? NULL : p->ix, GL_STATIC_DRAW);
+        if (rs_act_async) {
+            void *dv = glMapBuffer(GL_ARRAY_BUFFER, GL_WRITE_ONLY);
+            void *di = glMapBuffer(GL_ELEMENT_ARRAY_BUFFER, GL_WRITE_ONLY);
+            if (dv) vita_copy_push(dv, p->v, (unsigned)vb);
+            if (di) vita_copy_push(di, p->ix, (unsigned)ib);
+            /* vitaGL keeps the pointer (unmap only clears its flag); the
+               simulator's desktop GL copied inline and needs it unmapped */
+            glUnmapBuffer(GL_ELEMENT_ARRAY_BUFFER);
+            glUnmapBuffer(GL_ARRAY_BUFFER);
+            if (!dv || !di) {   /* no mapping: the copy here after all */
+                glBindBuffer(GL_ARRAY_BUFFER, p->vbo); glBufferData(GL_ARRAY_BUFFER, vb, p->v, GL_STATIC_DRAW);
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, p->ibo); glBufferData(GL_ELEMENT_ARRAY_BUFFER, ib, p->ix, GL_STATIC_DRAW);
+            }
         }
+        s->bytes_gpu += (long)vb + (long)ib;
     }
     glBindBuffer(GL_ARRAY_BUFFER, 0); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-    s->up_next = 0;
+    if (rs_act_async) {
+        s->cp_mark = vita_copy_mark(); s->cp_state = 1; rs_st_async++;
+        if (!vita_copy_passed(s->cp_mark)) return 0;   /* (the simulator copies inline) */
+        s->cp_state = 0;
+    }
+finish:
     /* an X library keeps its CPU vertices: later sections bake from them */
     if (rs_letter(s->number) != 24) rs_sec_free_cpu(s);
     for (int i = 0; i < s->nmesh; i++) {
@@ -1250,6 +1273,8 @@ static int rs_activate(RsSec *s, Uint64 deadline) {
     return 1;
 }
 static void rs_unload(RsSec *s) {
+    /* copies still running into its buffers, from its CPU arrays: let them pass */
+    while (s->cp_state == 1 && !vita_copy_passed(s->cp_mark)) SDL_Delay(0);
     if (s->state == 4) rs_unregister(s);
     rs_sec_free_all(s);
     s->state = 0;
@@ -1611,7 +1636,7 @@ void rstream_update(const float cam[3]) {
     if (!g.active) return;
     Uint64 f = SDL_GetPerformanceFrequency(), t0 = SDL_GetPerformanceCounter();
     Uint32 now = SDL_GetTicks();
-    Uint64 tz0 = 0, tz1 = 0;
+    Uint64 tz0 = 0, tzm = 0, tz1 = 0;
     if (g.have_pos && now > g.t_pos) {
         float dt = (float)(now - g.t_pos) * 0.001f;
         for (int c = 0; c < 3; c++) {
@@ -1651,6 +1676,7 @@ void rstream_update(const float cam[3]) {
         int changed = zone != g.zone || pz != g.pzone;
         g.zone = zone; g.pzone = pz;
         rs_rebuild_wanted();
+        tzm = SDL_GetPerformanceCounter();
         if (changed) {   /* PC: unwanted sections out at once (X and Y stay) */
             for (int i = 0; i < g.nsec; i++) {
                 RsSec *s = &g.sec[i]; int L = rs_letter(s->number);
@@ -1685,9 +1711,8 @@ void rstream_update(const float cam[3]) {
             if (a0 >= deadline) { over = 1; break; }
             int done = rs_activate(s, deadline);
             double ams = (double)(SDL_GetPerformanceCounter() - a0) * 1000.0 / (double)f;
-            if (done || s->up_next) g.st_up_ms += ams;
+            g.st_up_ms += ams;
             if (ams > rs_worst_act) rs_worst_act = ams;
-            if (!done && s->up_next) over = 1;   /* split: the rest next frame */
         }
     if (g.cold) {
         int left = 0;
@@ -1703,9 +1728,10 @@ void rstream_update(const float cam[3]) {
     g.st_upd_ms += ums;
     if (ums > rs_worst_upd) {
         rs_worst_upd = ums;
-        rs_worst_part[0] = (double)(tz1 - tz0) * 1000.0 / (double)f;   /* wanted list + unloads */
+        rs_worst_part[0] = (double)(tzm - tz0) * 1000.0 / (double)f;   /* wanted list */
+        rs_worst_part[3] = (double)(tz1 - tzm) * 1000.0 / (double)f;   /* unloads */
         rs_worst_part[1] = (double)(tt1 - tt0) * 1000.0 / (double)f;   /* texture uploads */
-        rs_worst_part[2] = (double)(tt0 - t0) * 1000.0 / (double)f - rs_worst_part[0];   /* zone search etc. */
+        rs_worst_part[2] = (double)(tt0 - t0) * 1000.0 / (double)f - rs_worst_part[0] - rs_worst_part[3];   /* zone search etc. */
     }
 }
 
@@ -2317,8 +2343,8 @@ int rstream_draw(const RsDrawCtx *c) {
         g.st_draws = g.st_inst = g.st_frames = 0; memset(g.st_cull, 0, sizeof g.st_cull);
         printf("rstream: decoded backlog %ld KB now, %ld KB peak, worker waited %ld ms, %ld uploads from loading frames\n",
                g.dec_bytes / 1024, g.dec_peak / 1024, g.st_dec_wait_ms, g.st_pump_up);
-        printf("rstream: worst frame of the last %d: update %.1f ms (wanted+unloads %.1f, textures %.1f, zones %.1f, one section upload %.1f ms), draw %.1f ms (cull %.1f) | sections split over frames %ld | worst texture %.1f ms (%c %dx%d: prep %.1f teximage %.1f mipmaps %.1f), %ld over 4 ms\n",
-               (int)F, rs_worst_upd, rs_worst_part[0], rs_worst_part[1], rs_worst_part[2], rs_worst_act, rs_worst_draw, rs_worst_cull, rs_st_split,
+        printf("rstream: worst frame of the last %d: update %.1f ms (wanted %.1f, textures %.1f, zones %.1f, unloads %.1f, one section upload %.1f ms), draw %.1f ms (cull %.1f) | sections through the copy worker %ld | worst texture %.1f ms (%c %dx%d: prep %.1f teximage %.1f mipmaps %.1f), %ld over 4 ms\n",
+               (int)F, rs_worst_upd, rs_worst_part[0], rs_worst_part[1], rs_worst_part[2], rs_worst_part[3], rs_worst_act, rs_worst_draw, rs_worst_cull, rs_st_async,
                rs_worst_tex, rs_worst_tex_kind, rs_worst_tex_w, rs_worst_tex_h, rs_worst_tex_part[0], rs_worst_tex_part[1], rs_worst_tex_part[2], rs_st_slowtex);
         rs_worst_tex = 0; rs_worst_tex_kind = '-';
         rs_worst_upd = rs_worst_act = rs_worst_draw = rs_worst_cull = 0;
