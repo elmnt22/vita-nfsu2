@@ -2071,6 +2071,58 @@ static float wheel_half_width(const N2Mesh *m) {
     return hw;
 }
 
+/* H4 (World Expansion: Cars): the whole fitted wheel model's box, as MW measures it for its scales
+   (CarRenderInfo: WheelRadius = x extent / 2, WheelWidths = y extent): every wheel slice of the
+   stock wheel's tier, or (stock < 0) every mesh of a rim library */
+static int wheel_model_box(const N2Scene *sc, int stock, float *radius, float *width) {
+    static const N2Scene *cs; static int cc = -1, cst = -2; static float cr, cw;
+    if (!sc || sc->count <= 0 || stock >= sc->count) return 0;
+    if (sc != cs || sc->count != cc || stock != cst) {
+        float lo[3] = { 1e9f, 1e9f, 1e9f }, hi[3] = { -1e9f, -1e9f, -1e9f };
+        for (int i = 0; i < sc->count; i++) {
+            const N2Mesh *m = &sc->meshes[i];
+            if (!m->verts || m->nverts <= 0) continue;
+            if (stock >= 0 && (m->car_mount != N2_MOUNT_WHEEL || m->tierid != sc->meshes[stock].tierid)) continue;
+            float bb[6]; n2_mesh_bbox(m, bb);
+            for (int a = 0; a < 3; a++) { lo[a] = fminf(lo[a], bb[2*a]); hi[a] = fmaxf(hi[a], bb[2*a+1]); }
+        }
+        cs = sc; cc = sc->count; cst = stock;
+        cr = 0.5f * (hi[0] - lo[0]); cw = hi[1] - lo[1];
+    }
+    if (!(cr > 0.05f && cr < 1.0f && cw > 0.02f && cw < 1.0f)) return 0;
+    *radius = cr; *width = cw;
+    return 1;
+}
+/* an add-on car's wheels as its own game draws them (addcar_wheel_render; MW CarRender's
+   trans_pivot / trans_axle): wheel k (ours: FL FR RL RR) scaled sr in radius (x, z) and sw in width
+   (y) so the model is the car's own tyre size, its centre y[k] = the outer face less half the drawn
+   width. kit = the wide body's KITnn (MW's whole-body kits, parts[N2_PART_WIDE] = nn + 1). 0 = not
+   an add-on car (or no usable wheel model): the caller keeps UG2's placement. */
+static int addon_wheel_place(const char *car, const N2CarConfig *cfg, float mr, float mw, float base,
+                             float y[4], float sr[4], float sw[4]) {
+    static const int MWW[4] = { 0, 1, 3, 2 };
+    if (!car || addcar_index(car) < 0 || !(mr > 0.0f) || !(mw > 0.0f)) return 0;
+    int kit = cfg && cfg->parts[N2_PART_WIDE] > 1 ? cfg->parts[N2_PART_WIDE] - 1 : 0;
+    for (int k = 0; k < 4; k++) {
+        float outer, width, radius;
+        if (!addcar_wheel_render(car, kit, MWW[k], &outer, &width, &radius)) return 0;
+        sr[k] = base * radius / mr;
+        sw[k] = width > 0.0f ? base * width / mw : base;
+        float half = 0.5f * sw[k] * mw;
+        y[k] = (k & 1) ? -(outer - half) : outer - half;
+    }
+    {   static char logged[4][24]; static int lk[4] = { -1, -1, -1, -1 }, ln;
+        int seen = 0;
+        for (int i = 0; i < 4; i++) seen |= lk[i] == kit && !strcmp(logged[i], car);
+        if (!seen) {
+            snprintf(logged[ln], sizeof logged[ln], "%s", car); lk[ln] = kit; ln = (ln + 1) & 3;
+            printf("add-on wheels %s kit %d: model R %.3f W %.3f -> FL y %+.3f R %.3f W %.3f, RL y %+.3f R %.3f W %.3f\n",
+                   car, kit, mr, mw, y[0], sr[0] * mr, sw[0] * mw, y[2], sr[2] * mr, sw[2] * mw);
+        }
+    }
+    return 1;
+}
+
 /* The retail light records do not carry bulb wattage. Keep the visual response
  * tied to the installed local STYLE/KIT value, with a small bounded step for
  * aftermarket parts instead of inventing per-brand physics. */
@@ -2080,24 +2132,26 @@ static float light_variant_gain(int value) {
     return 1.0f + 0.025f*fminf((float)variant,8.0f);
 }
 
+/* aw (NULL = UG2's placement): an add-on car's wheels, addon_wheel_place's y[4], sr[4], sw[4] */
 static void ai_wheel_matrices(const VehicleWheelConfig *wheel,float scale,
                               float angle,float steer,const PhysRideState *ride,
-                              float out[4][16],float brake[4][16]) {
+                              float out[4][16],float brake[4][16],const float aw[3][4]) {
     float c=cosf(angle),sn=sinf(angle),sc=cosf(steer),ss=sinf(steer);
     float half[2]={wheel->front_track*.5f,wheel->rear_track*.5f};
     float axle[2]={wheel->front_axle,wheel->rear_axle};
     for(int k=0;k<4;k++) {
         int a=k/2;float side=(k&1)?-1.0f:1.0f,sy=scale*side;
         float wz=wheel->ride_y+(ride?ride->compression[k]:0);
-        float M[16]={scale*c,0,-scale*sn,0, 0,sy,0,0,
-                     scale*sn,0,scale*c,0,
-                     axle[a],half[a]*side,wz,1};
+        float wy=aw?aw[0][k]:half[a]*side, ts=aw?aw[1][k]:scale, tsy=aw?aw[2][k]*side:sy;
+        float M[16]={ts*c,0,-ts*sn,0, 0,tsy,0,0,
+                     ts*sn,0,ts*c,0,
+                     axle[a],wy,wz,1};
         float B[16]={scale,0,0,0, 0,sy,0,0, 0,0,scale,0,
-                     axle[a],half[a]*side,wz,1};
+                     axle[a],wy,wz,1};
         if(k<2) {
-            M[0]=scale*c*sc;M[1]=scale*c*ss;
-            M[4]=-sy*ss;M[5]=sy*sc;
-            M[8]=scale*sn*sc;M[9]=scale*sn*ss;
+            M[0]=ts*c*sc;M[1]=ts*c*ss;
+            M[4]=-tsy*ss;M[5]=tsy*sc;
+            M[8]=ts*sn*sc;M[9]=ts*sn*ss;
             B[0]=scale*sc;B[1]=scale*ss;B[4]=-sy*ss;B[5]=sy*sc;
         }
         memcpy(out[k],M,sizeof M);memcpy(brake[k],B,sizeof B);
@@ -6713,6 +6767,13 @@ static const CarSwitchCandidate *rt_visual(int k)
 {
     return k >= 0 && k < g_rt.ndraw && g_rt.vis[k].gpu ? &g_rt.vis[k] : NULL;
 }
+/* the AI draw slot k's car name when it is a race opponent (add-on cars are only there) */
+static const char *rt_ai_car(int k)
+{
+    k -= RT_K0;
+    return k >= 0 && k < g_rt.nopp && k < AIRACE_MAX ? g_rt.opp[k].car : NULL;
+}
+#define AI_CAR_NAME(k) rt_ai_car(k)
 static const CarSwitchCandidate *rt_tvisual(int i)
 {
     if (i < 0 || i >= g_rt.ntr || g_rt.tvi[i] < 0) return NULL;
@@ -15102,6 +15163,7 @@ static int select_car_vinyl(int choice) {
    DELETES it (a crash comes back in the city). */
 #define VENUE_FILE "ux0:data/NFSU2/venue.txt"
 static int g_boot_ev;          /* the venue event to start once loaded */
+static int g_test_wide = -1;   /* test aid: testcar.txt's optional 2nd field, the WIDE part to fit */
 static int g_boot_restart;     /* one-time boot work done: start over once set up */
 static int g_in_venue;         /* on a venue track (not the city) */
 static const char *g_switch_track;   /* queued in-process track switch */
@@ -16061,6 +16123,7 @@ int main(int argc, char **argv) {
                 FILE *tc = fopen("ux0:data/NFSU2/testcar.txt", "r");
                 if (tc) {
                     if (fscanf(tc, "%31s", vita_car) == 1) { vita_argv[9] = "--car"; vita_argv[10] = vita_car; argc = 11; }
+                    if (fscanf(tc, "%d", &g_test_wide) != 1) g_test_wide = -1;
                     fclose(tc);
                 }
             } else g_boot_ev = 0;
@@ -23356,6 +23419,9 @@ int main(int argc, char **argv) {
                 printf("rims: %s style %d could not be fitted\n", g_shop_rim_folder, g_shop_rim_style);
             }
         }
+        if (g_test_wide >= 0 && nkit_ids > 0) {   /* test aid: fit testcar.txt's WIDE part once */
+            g_dbg.mod_request_slot = N2_PART_WIDE; g_dbg.mod_request_value = g_test_wide; g_test_wide = -1;
+        }
         if(g_dbg.body_kit_request>=0 || g_dbg.mod_request_slot>=0 || g_shop_req_pending) {
             int requested=g_dbg.body_kit_request, cursor=kit_cursor;
             int part=g_dbg.mod_request_slot,value=g_dbg.mod_request_value;
@@ -29480,6 +29546,7 @@ int main(int argc, char **argv) {
                     s=g_dbg.wheel_scale, wz=g_dbg.wheel.ride_y;
               float wp[4][2]={{g_dbg.wheel.front_axle, fht},{g_dbg.wheel.front_axle,-fht},
                               {g_dbg.wheel.rear_axle,  rht},{g_dbg.wheel.rear_axle, -rht}};
+              int aw = 0; float aw_sr[4], aw_sw[4];   /* add-on car: per-wheel radius / width scale */
               {   /* sideways: the tyre's outer face on the record's render offset */
                   float wo[4];
                   const N2Mesh *wm = stock_wheel >= 0 && !car.meshes[stock_wheel].vcol &&
@@ -29492,6 +29559,14 @@ int main(int argc, char **argv) {
                           float o = wo[RWo[k]];
                           wp[k][1] = o - (o > 0.0f ? hw : -hw);
                       }
+                  }
+                  /* an add-on car: its own game's tyre size and kit offset per wheel */
+                  float mr, mw, ay[4];
+                  int stk = stock_wheel >= 0 && wm == &car.meshes[stock_wheel] ? stock_wheel : -1;
+                  if (wm && wheel_model_box(stk >= 0 ? &car : &wheellib, stk, &mr, &mw) &&
+                      addon_wheel_place(carname, &carcfg, mr, mw, s, ay, aw_sr, aw_sw)) {
+                      aw = 1;
+                      for (int k = 0; k < 4; k++) wp[k][1] = ay[k];
                   }
               }
               /* Under the retail simulation every wheel shows its own spin
@@ -29562,6 +29637,9 @@ int main(int argc, char **argv) {
                   float B[16]={s,0,0,0, 0,sy,0,0, 0,0,s,0, wp[k][0],wp[k][1],wzk,1};
                   if (k<2) { B[0]=s*sc; B[1]=s*ss; B[4]=-sy*ss; B[5]=sy*sc; }
                   memcpy(brakeT[k],B,sizeof B);
+                  /* an add-on car's tyre: its own size (the brake assembly keeps the model's) */
+                  float s_t = aw ? aw_sr[k] : s; if (aw) sy = (k&1) ? -aw_sw[k] : aw_sw[k];
+                  { float s = s_t;
                   /* rear axle: plain scale * rotY(wang) */
                   float M[16]={s*c,0,-s*sn,0, 0,sy,0,0, s*sn,0,s*c,0,
                                wp[k][0],wp[k][1],wzk,1};
@@ -29584,7 +29662,7 @@ int main(int argc, char **argv) {
                           memcpy(P, p2, sizeof P);
                       }
                       memcpy(spinT[k],P,sizeof(P));
-                  } } }
+                  } } } }
             float wheelWorld[4][16],brakeWorld[4][16],spinWorld[4][16];
             for(int k=0;k<4;k++) {
                 mat_mul(WheelModel,wheelT[k],wheelWorld[k]);
@@ -30193,9 +30271,15 @@ int main(int argc, char **argv) {
                 ads_lod[ads_kind][alod]++;
                 Uint64 ads_t[6]; ads_t[0] = SDL_GetPerformanceCounter();
                 float steer=ais[k].steer*.5f;
+                /* an add-on car: its own game's tyre size and kit offset per wheel (the rims' or its own model) */
+                float aiaw[3][4], amr, amw;
+                int aiaw_ok=0;
+                {   int orl=olk&&olk->nr>0&&olk->rl.count>0;
+                    if(wheel_model_box(orl?&olk->rl:draw_scene,orl?-1:draw_stock_wheel,&amr,&amw))
+                        aiaw_ok=addon_wheel_place(AI_CAR_NAME(k),&draw_config,amr,amw,oscale,aiaw[0],aiaw[1],aiaw[2]); }
                 ai_wheel_matrices(&draw_wheel,oscale,ais[k].wheel_angle,steer,
                                   ais[k].ride_ready?&ais[k].ride:NULL,
-                                  aiWheelT,aiBrakeT);
+                                  aiWheelT,aiBrakeT,aiaw_ok?(const float(*)[4])aiaw:NULL);
                 if(ais[k].ride_ready)phys_ride_up(&ais[k].ride,ais[k].head,aup);
                 else world_ground_pose(&scene,ais[k].pos[0],ais[k].pos[1],ais[k].pos[2],&aiz,aup);
                 mat_car(ais[k].pos, ais[k].head, aup, owheelride, AIWheelModel);
@@ -30407,7 +30491,7 @@ int main(int argc, char **argv) {
                         for(int w=0;w<4;w++)mat_mul(AIWheelMVP,aiWheelT[w],wmvp[w]);
                         if(olk->sptex){   /* the spinner: the same hub, its own angle (0x5ec7f0) */
                             float sT[4][16], sB[4][16];
-                            ai_wheel_matrices(&draw_wheel,oscale,olk->spin_ang,steer,ais[k].ride_ready?&ais[k].ride:NULL,sT,sB);
+                            ai_wheel_matrices(&draw_wheel,oscale,olk->spin_ang,steer,ais[k].ride_ready?&ais[k].ride:NULL,sT,sB,aiaw_ok?(const float(*)[4])aiaw:NULL);
                             for(int w=0;w<4;w++){mat_mul(AIWheelMVP,sT[w],smvp[w]);mat_mul(AIWheelModel,sT[w],sworld[w]);}
                         }
                         for(int q=0;q<4*nr;q++)order[q]=q;

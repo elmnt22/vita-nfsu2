@@ -62,6 +62,27 @@ int addcar_prepare(void (*progress)(float frac));
 /* F8: 1 = some car (or a game's shared materials) still has to be converted (addcar_prepare) */
 int addcar_prepare_needed(void);
 
+/* H4: the car's own game's render placement (its ecar collection; addcar_render.inc). Wheels
+   FL FR RR RL (MW's order). body: DegPerG, MaxGs, DegPerSec (MW CarBodyMotion). */
+typedef struct {
+    const char *name;
+    float tire[4][4];            /* TireOffsets: x, y (tyre outer face), z, w (render radius) */
+    float skid_width[4];         /* TireSkidWidth: the drawn tyre width per wheel */
+    unsigned char kit_off_front[8], kit_off_rear[8];   /* KitWheelOffsetFront / Rear per kit, mm */
+    float kit_width[8][2];       /* TireSkidWidthKitScale per kit (front, rear); 0 = the model's width */
+    float ride_height, wheel_well, extra_pitch, camber_front, camber_rear, wheel_hop_scale;   /* in, in, deg */
+    float max_tire_steer, steer_speed, shift_angle, shift_speed;                             /* deg, deg/s */
+    float engine_rev, engine_rev_angle, engine_rev_speed, vib_freq, vib_max, vib_min;
+    float road_noise, reflection_offset, extra_rear_tire_offset;
+    float body_roll[3], body_squat[3], body_dive[3];
+    float skid_fx[2], slip_fx[2];
+    int spoke_count;             /* WheelSpokeCount (0x80: the left wheels mirrored) */
+} AcRender;
+const AcRender *addcar_render(const char *name);   /* NULL = not an add-on car */
+/* wheel w (FL FR RR RL) with body kit `kit` (the KITnn number; 0 = stock): the tyre's outer face
+   |y|, its drawn width (0 = the wheel model's own) and radius; 0 = not an add-on car */
+int addcar_wheel_render(const char *name, int kit, int w, float *outer, float *width, float *radius);
+
 /* GLOBALB 0x34600 payload (8 filler bytes + 0x890 records) -> the same plus the add-on
    cars' records, malloc'd; NULL when there are none (the shop's own GLOBALB reader) */
 unsigned char *addcar_table(const unsigned char *payload, size_t n, size_t *outn);
