@@ -1323,8 +1323,8 @@ static int pair_propish(const World *W, const CPair *p)
    bodies and polygons are read-only until the next resolve), so a pass of
    several runs on the parallel-for (cores 0-2). The contacts go into the list
    and the crash-time marks are applied afterwards in pair order, as the
-   serial loop does: the results are the same. ccserial.txt /
-   OPENUG2_CCSERIAL = serial. */
+   serial loop does: the results are the same. Opt-in: ccpar.txt /
+   OPENUG2_CCPAR. */
 extern void vita_parallel_for(int n, void (*fn)(int i, void *ctx), void *ctx);
 extern int vita_parallel_pending(void);
 typedef struct { World *W; const int *idx; Contact *k; int *ok; unsigned char *hit; Uint64 *dt; } NarrowJob;
@@ -1341,10 +1341,13 @@ static int g_cc_par = -1, g_cc_check = -1;
 void carcoll_read_switches(void)
 {
     if (g_cc_par >= 0) return;
-    FILE *f = fopen("ux0:data/NFSU2/ccserial.txt", "rb");
-    g_cc_par = !(f || getenv("OPENUG2_CCSERIAL"));
+    /* opt-in (hw1129s13): big re-narrows ran 2x faster, but small passes
+       waited for the workers to wake and the race got worse (1.1% frames
+       over 34 ms against 0.3% serial) */
+    FILE *f = fopen("ux0:data/NFSU2/ccpar.txt", "rb");
+    g_cc_par = f || getenv("OPENUG2_CCPAR");
     if (f) fclose(f);
-    printf("contacts: narrow passes %s\n", g_cc_par ? "on the parallel-for (cores 0-2)" : "serial (ccserial.txt)");
+    printf("contacts: narrow passes %s\n", g_cc_par ? "on the parallel-for (cores 0-2, ccpar.txt)" : "serial");
     f = fopen("ux0:data/NFSU2/cccheck.txt", "rb");
     g_cc_check = f || getenv("OPENUG2_CCCHECK");
     if (f) fclose(f);
