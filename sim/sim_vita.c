@@ -303,6 +303,8 @@ void vita_bigblk_report(char *out, size_t cap) {
 void vita_async_file(FILE *f) { (void)f; }
 void vita_gx_start(void) {}
 unsigned vita_gx_busy_total(void) { return 0; }   /* no GPU watcher: the adaptive view distance sees headroom */
+/* test aid: OPENUG2_GX_MAIN_MS fakes the GPU's 3D ms per frame */
+float vita_gx_main_ms(void) { const char *e = getenv("OPENUG2_GX_MAIN_MS"); return e ? (float)atof(e) : 0.0f; }
 const char *vita_gx_header(void) { return ""; }
 void vita_gx_row(FILE *f) { (void)f; }
 void vita_gx_tag(int t) { (void)t; }

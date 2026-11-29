@@ -1400,6 +1400,16 @@ static int gx_watch(SceSize args, void *argp) {
 
 /* the GPU's busy microseconds so far (32-bit, differenced by the caller), 0 while the watcher is off */
 unsigned vita_gx_busy_total(void) { return gx_on ? gx_busy_us : 0; }
+/* the GPU's non-display (3D + post) ms finished since the last call, 0 while
+   the watcher is off; the main loop calls it once per frame */
+float vita_gx_main_ms(void) {
+    static uint32_t last;
+    if (!gx_on) return 0.0f;
+    uint32_t b = gx_busy_s[0];
+    float ms = (float)(b - last) / 1000.0f;
+    last = b;
+    return ms;
+}
 
 void vita_gx_start(void) {
     if (gx_on) return;

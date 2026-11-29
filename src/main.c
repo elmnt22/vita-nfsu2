@@ -27737,7 +27737,35 @@ int main(int argc, char **argv) {
             render_env_use_static(g_showroom && g_room_envmap);   /* the garage's fixed cube */
             int env_wanted = render_carfx_enabled() && world2 && g_dbg.show_track &&
                              (g_showroom ? g_room_n > 0 && !g_room_envmap : race_state != 3 && VITA_PROBE(11));
-            if (env_wanted && !(catchup && !g_showroom) && (!refl_wanted || (refl_tick & 1) == 0 || refl_every)) {
+            /* GPU behind (perf review 11-28 C): a face costs ~2.3 ms of GPU at
+               native res; when last frame's 3D + post work already came to
+               24 ms (+ the ~6 ms display scene = the 30 fps budget), this
+               frame keeps the cube as it is -- at most 3 frames in a row, so
+               every face still refreshes. noenvskip.txt / OPENUG2_NOENVSKIP:
+               off. */
+            int env_gpu_skip = 0;
+#ifdef __vita__
+            {   extern float vita_gx_main_ms(void);
+                static int es_on = -1, es_run, es_n, es_frames;
+                if (es_on < 0) {
+                    FILE *ef = fopen("ux0:data/NFSU2/noenvskip.txt", "rb");
+                    es_on = !ef && !getenv("OPENUG2_NOENVSKIP");
+                    if (ef) fclose(ef);
+                    printf("car environment: %s\n", es_on ? "face skipped while the GPU is behind (24 ms 3D)"
+                                                          : "face every update (noenvskip.txt)");
+                }
+                float gms = vita_gx_main_ms();
+                int due = env_wanted && !(catchup && !g_showroom) && (!refl_wanted || (refl_tick & 1) == 0 || refl_every);
+                if (due && es_on && !g_showroom && gms > 24.0f && es_run < 3) env_gpu_skip = 1;
+                if (due) es_run = env_gpu_skip ? es_run + 1 : 0;   /* runs of skipped due faces */
+                es_n += env_gpu_skip;
+                if (++es_frames >= 600) {
+                    if (es_n) printf("car environment: %d of 600 frames kept the cube (GPU behind)\n", es_n);
+                    es_n = es_frames = 0;
+                }
+            }
+#endif
+            if (env_wanted && !env_gpu_skip && !(catchup && !g_showroom) && (!refl_wanted || (refl_tick & 1) == 0 || refl_every)) {
                 float fc[3] = { g_dbg.fog_r, g_dbg.fog_g, g_dbg.fog_b };
                 int face = env_face; env_face = (env_face + 1) % 6;
                 if (pf_env_begin(face, fc)) {
