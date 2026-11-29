@@ -1113,6 +1113,13 @@ static void variant_fs(int key, char *s, size_t cap) {
         VADD("  vec4 t=texture2D(uTex,vUV);\n"
              "  float a=t.a*uAlpha; if(a<0.02) discard;\n"
              "  gl_FragColor=vec4(mix(uFogColor,t.rgb*uColor,fog)," DOF_ALPHA("a") ");\n}\n");
+    } else if (key == 31) {
+        /* key 8 without the discard (perf review D 10), for blended draws
+           that write no depth and whose blend keeps the destination at zero
+           output (vu_shim.inc): the clear texels output zero, same pixels */
+        VADD("  vec4 t=texture2D(uTex,vUV);\n"
+             "  float a=t.a*uAlpha; float k=step(0.02,a);\n"
+             "  gl_FragColor=vec4(mix(uFogColor,t.rgb*uColor,fog)*k,a*k);\n}\n");
     } else if (key == 9) {
         VADD("  float a=uAlpha;\n"
              "  if(uSoft>0.5){\n"
@@ -1161,9 +1168,9 @@ static void variant_fs(int key, char *s, size_t cap) {
 static void render_main_variants(void) {
     Uint64 t0 = SDL_GetPerformanceCounter();
     int made = 0;
-    for (int key = 0; key < 31; key++) {
+    for (int key = 0; key < 32; key++) {
         static char fs[4096];
-        if ((key >= 23 && key <= 25) || key >= 28) {   /* sky dome, world.fx / wet road fast paths; 28-30 without alpha */
+        if ((key >= 23 && key <= 25) || (key >= 28 && key <= 30)) {   /* sky dome, world.fx / wet road fast paths; 28-30 without alpha */
             GLuint p = key == 23 ? program_cached(VS, FS_SKY_OPAQUE)
                      : key == 24 ? program_cached(VS_WORLD_FAST, FS_WORLD_FAST)
                      : key == 25 ? program_cached(VS_WORLD_REFL_FAST, FS_WORLD_REFL_FAST)
@@ -1183,20 +1190,21 @@ static void render_main_variants(void) {
             made++;
             continue;
         }
+        int is_car = key >= 21 && key <= 27;   /* 31: glow / HUD without the discard */
         if (key == 26 || key == 27)   /* car.fx without per-pixel selects */
             snprintf(fs, sizeof fs, "%s%s%s", FS_CAR_HEAD,
                      key == 26 ? "  vec4 t=texture2D(uTex,vUV); vec4 tex=t;\n" : "  vec4 tex=vec4(uColor,1.0);\n",
                      FS_CAR_PLAIN_TAIL);
-        else if (key >= 21)   /* car.fx; 22 keeps the alpha-test discard (cut-out rims) */
+        else if (is_car)   /* car.fx; 22 keeps the alpha-test discard (cut-out rims) */
             snprintf(fs, sizeof fs, "%s%s%s%s", FS_CAR_HEAD, FS_CAR_FETCH,
                      key == 22 ? "  if(t.a<0.5) discard;\n" : "", FS_CAR_TAIL);
         else if (key == 18) snprintf(fs, sizeof fs, "%s", FS_WORLD_LITE_OPAQUE);
         else if (key == 19) snprintf(fs, sizeof fs, "%s", FS_WORLD_LITE_CUTOUT);
         else if (key == 20) snprintf(fs, sizeof fs, "%s", FS_WORLD_LITE_REFLECT);
         else variant_fs(key, fs, sizeof fs);
-        GLuint p = program_cached(key >= 21 ? VS_CAR : key == 19 ? VS_WORLD_LITE
+        GLuint p = program_cached(is_car ? VS_CAR : key == 19 ? VS_WORLD_LITE
                                   : key == 20 ? VS_WORLD_REFL : VS, fs);
-        if (key >= 21) {   /* the env atlas' sampler unit, set once */
+        if (is_car) {   /* the env atlas' sampler unit, set once */
             GLint cur = 0; glGetIntegerv(GL_CURRENT_PROGRAM, &cur);
             glUseProgram(p);
             glUniform1i(glGetUniformLocation(p, "uEnvTex"), RENDER_ENV_UNIT);

@@ -36,8 +36,8 @@ extern int vita_gfx_mode;
    (forced by vita_use_lite), the rest are picked per draw from the uniform
    values that select the shader's paths (vu_select). */
 #define VU_NAMES 64
-#define VU_VARIANTS 32
-#define VU_KEYS 31
+#define VU_VARIANTS 40
+#define VU_KEYS 32
 typedef struct { GLuint prog; GLint to[VU_NAMES]; unsigned synced[VU_NAMES]; } VuVar;
 static GLuint vu_main;
 static GLint vu_from[VU_NAMES];
@@ -52,6 +52,24 @@ static int vu_noalpha = -1;   /* noalphafast.txt: keys 28-30 off */
 static int vu_dof, vu_blend_on;   /* DOF pass on; GL_BLEND as last set (vu_Enable / vu_Disable) */
 static int vu_nofast = -1;   /* ux0:data/NFSU2/nofast.txt: no keys 23-27 (fast paths), for A/B */
 static signed char vu_key_var[VU_KEYS];   /* key -> variant (0 = main program) */
+/* glDepthMask and the blend's destination factors as last set (vu_DepthMask,
+   vu_BlendFunc*): key 31, the glow / HUD program without the discard, is
+   only used when a zero output leaves the target as it was */
+static GLboolean vu_dmask = GL_TRUE;
+static GLenum vu_bdst_rgb = GL_ZERO, vu_bdst_a = GL_ZERO;
+static int vu_nodiscard = -1;   /* noblenddiscard.txt / OPENUG2_BLENDDISCARD: off */
+static int vu_keep_ok(void) {
+    if (vu_nodiscard < 0) {
+        SceUID fb = sceIoOpen("ux0:data/NFSU2/noblenddiscard.txt", SCE_O_RDONLY, 0);
+        vu_nodiscard = fb < 0 && !getenv("OPENUG2_BLENDDISCARD");
+        if (fb >= 0) sceIoClose(fb);
+        printf("glow / HUD draws: %s%c", vu_nodiscard ? "no discard when blended without depth writes"
+                                                      : "discard (noblenddiscard.txt)", 10);
+    }
+    return vu_nodiscard && vu_blend_on && !vu_dmask && vu_key_var[31] > 0
+        && (vu_bdst_rgb == GL_ONE || vu_bdst_rgb == GL_ONE_MINUS_SRC_ALPHA)
+        && (vu_bdst_a == GL_ONE || vu_bdst_a == GL_ONE_MINUS_SRC_ALPHA);
+}
 enum { VS_UVCHECK, VS_VISTA, VS_EMTEX, VS_UNLIT, VS_SPEC, VS_CLEARCOAT, VS_ENV, VS_FRESNEL,
        VS_ALPHATEST, VS_CARFX, VS_VCOLOR, VS_USETEX, VS_DECAL, VS_RIMTINT, VS_N };
 static const char *const vu_sel_name[VS_N] = { "uUVCheck", "uVista", "uEmissiveTex", "uUnlit",
@@ -188,6 +206,8 @@ void vu_select(void) {
         if (v == 1 && vu_sky && !vu_nofast && vu_selv(VS_UNLIT) <= 0.5f && vu_selv(VS_EMTEX) > 0.5f
             && vu_key_var[23] > 0)
             v = vu_key_var[23];   /* opaque sky dome: no discard */
+        else if (v == 1 && vu_selv(VS_UNLIT) <= 0.5f && vu_selv(VS_EMTEX) > 0.5f && vu_keep_ok())
+            v = vu_key_var[31];   /* blended world glow: the same formula without the discard */
         else if (v == 1 && vu_selv(VS_UNLIT) <= 0.5f && vu_selv(VS_EMTEX) <= 0.5f) {
             if (vu_selv(VS_ALPHATEST) <= 0.5f) {
                 float vc = vu_selv(VS_VCOLOR);
@@ -215,7 +235,7 @@ void vu_select(void) {
     }
     int key;
     if (vu_selv(VS_UVCHECK) > 0.5f || vu_selv(VS_VISTA) > 0.5f) key = -1;
-    else if (vu_selv(VS_EMTEX) > 0.5f) key = 8;
+    else if (vu_selv(VS_EMTEX) > 0.5f) key = vu_keep_ok() ? 31 : 8;
     else if (vu_selv(VS_UNLIT) > 0.5f) key = 9;
     else if (vu_selv(VS_CARFX) > 0.5f && vu_key_var[21] > 0) {   /* car.fx */
         if (vu_selv(VS_ALPHATEST) > 0.5f && vu_key_var[22] > 0) key = 22;
@@ -355,5 +375,10 @@ void vu_Disable(GLenum cap) {
     if (cap == GL_DITHER) return;
     glDisable(cap);
     if (cap == GL_BLEND) { vu_blend_on = 0; if (vu_dof) vu_apply_mask(); }
+}
+void vu_DepthMask(GLboolean m) { glDepthMask(m); vu_dmask = m; }
+void vu_BlendFunc(GLenum s, GLenum d) { glBlendFunc(s, d); vu_bdst_rgb = vu_bdst_a = d; }
+void vu_BlendFuncSeparate(GLenum sr, GLenum dr, GLenum sa, GLenum da) {
+    glBlendFuncSeparate(sr, dr, sa, da); vu_bdst_rgb = dr; vu_bdst_a = da;
 }
 GLboolean vu_IsEnabled(GLenum cap) { return cap == GL_DITHER ? GL_FALSE : glIsEnabled(cap); }
