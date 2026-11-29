@@ -3100,6 +3100,24 @@ static const char *BLOOM_FINAL_FAST_FS =
     "  vec4 g=clamp(mix(lo,hi,step(0.4,q)),0.0,1.0);\n"
     "  gl_FragColor=vec4(mix(g.rgb,c,g.a)+texture2D(uGlow,vUV).rgb,1.0);\n"
     "}\n";
+/* The same with the speed blur's mix and the letterbox kept (race frames
+   with the blur, intro frames): FIN_SPEED_MIX without its branch (uSpeed 0
+   mixes nothing) and FIN_OUT's step. Same arithmetic as BLOOM_FINAL_POLY
+   with flash (1,1,1), no lift, bloom on, no DOF. */
+static const char *BLOOM_FINAL_FAST2_FS =
+    GLSL_HEADER
+    "varying vec2 vUV; uniform sampler2D uTex; uniform sampler2D uGlow;\n"
+    "uniform sampler2D uSpeedTex; uniform float uSpeed; uniform float uLbH;\n"
+    "void main(){\n"
+    "  vec3 c=mix(texture2D(uTex,vUV).rgb,texture2D(uSpeedTex,vUV).rgb,uSpeed);\n"
+    "  c.b=((0.040048*c.b+0.139653)*c.b+0.820287)*c.b-0.000106;\n"
+    "  c=clamp(c+clamp(1.0-(max(c.r,c.g)-c.b),0.0,1.0)*0.01,0.0,1.0);\n"
+    "  vec4 q=vec4(c,dot(c,vec3(0.3,0.59,0.11)));\n"
+    "  vec4 lo=((0.360683*q+0.382482)*q+0.789274)*q-0.000070;\n"
+    "  vec4 hi=((0.321546*q-1.239069)*q+2.232983)*q-0.315162;\n"
+    "  vec4 g=clamp(mix(lo,hi,step(0.4,q)),0.0,1.0);\n"
+    "  gl_FragColor=vec4((mix(g.rgb,c,g.a)+texture2D(uGlow,vUV).rgb)*step(abs(vUV.y-0.5),uLbH),1.0);\n"
+    "}\n";
 /* the DOF blur passes: the bloom's tap grid on the plain frame */
 static const char *DOF_BLUR_FS =
     GLSL_HEADER
@@ -3135,6 +3153,7 @@ static struct {
     GLint blur_step, glow_step, obblur_step, glow2_step;
     struct { GLuint p; GLint vt, bloom, lift, flash, lbh, dof, speed; } fin[2];   /* plain, depth of field */
     GLuint fin_fast;           /* BLOOM_FINAL_FAST_FS, 0 = always the full shader */
+    GLuint fin_fast2; GLint ff2_speed, ff2_lbh;   /* BLOOM_FINAL_FAST2_FS: speed blur / letterbox frames */
     GLuint speed; GLint speed_ofs;   /* the speed blur passes */
     GLuint dofblur; GLint dofblur_step;
     GLuint lut;
@@ -3366,6 +3385,9 @@ static int bloom_setup(int sw, int sh) {
         if (fu) { fclose(fu); full = 1; }
 #endif
         g_bloom.fin_fast = full ? 0 : bloom_program(BLOOM_FINAL_FAST_FS, "final (in-game fast path)");
+        g_bloom.fin_fast2 = full ? 0 : bloom_program(BLOOM_FINAL_FAST2_FS, "final (speed blur / letterbox fast path)");
+        if (g_bloom.fin_fast2) { g_bloom.ff2_speed = glGetUniformLocation(g_bloom.fin_fast2, "uSpeed");
+                                 g_bloom.ff2_lbh = glGetUniformLocation(g_bloom.fin_fast2, "uLbH"); }
         printf("final composite: %s\n", g_bloom.fin_fast ? "in-game fast path on plain frames"
                : lut ? "full shader (LUT)" : "full shader (finfull.txt)");
     }
@@ -3616,7 +3638,14 @@ composite:;  /* screen = treatment(dof(scene)) + G */
     glViewport(0, 0, sw, sh);
     if (g_bloom.fin_fast && !dof && speed == 0.0f && g_vt_on && !g_vt_lift && g_bloom_on
         && g_flash[0] == 1.0f && g_flash[1] == 1.0f && g_flash[2] == 1.0f && g_dof.lbh >= 0.5f) {
-        glUseProgram(g_bloom.fin_fast);   /* same output as fin[0] on these inputs */    } else {   const int f = dof;
+        glUseProgram(g_bloom.fin_fast);   /* same output as fin[0] on these inputs */
+    } else if (g_bloom.fin_fast2 && !dof && g_vt_on && !g_vt_lift && g_bloom_on
+               && g_flash[0] == 1.0f && g_flash[1] == 1.0f && g_flash[2] == 1.0f) {
+        glUseProgram(g_bloom.fin_fast2);   /* the same with the speed mix and the letterbox */
+        glUniform1f(g_bloom.ff2_speed, speed);
+        glUniform1f(g_bloom.ff2_lbh, g_dof.lbh);
+        glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, speed > 0.0f ? g_bloom.tex[A] : g_scene.tex);
+    } else {   const int f = dof;
         glUseProgram(g_bloom.fin[f].p);
         glUniform1f(g_bloom.fin[f].vt, g_vt_on ? 1.0f : 0.0f);
         glUniform1f(g_bloom.fin[f].bloom, g_bloom_on ? 1.0f : 0.0f);
@@ -3633,6 +3662,41 @@ composite:;  /* screen = treatment(dof(scene)) + G */
     glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, g_bloom.tex[next]);
     glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, g_bloom.lut);
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g_scene.tex);
+#ifdef OPENUG2_SIM_PRE_H
+    {   /* test aid OPENUG2_FINCHECK: every 30th frame on a fast path, the fast
+           program and the full one (fin[0]) drawn off screen and compared */
+        static int nchk; GLint cur = 0; glGetIntegerv(GL_CURRENT_PROGRAM, &cur);
+        int fast = g_bloom.fin_fast && (GLuint)cur == g_bloom.fin_fast ? 1
+                 : g_bloom.fin_fast2 && (GLuint)cur == g_bloom.fin_fast2 ? 2 : 0;
+        if (fast && getenv("OPENUG2_FINCHECK") && ++nchk % 30 == 0) {
+            static GLuint cf, ct; static int cw, ch;
+            if (!cf || cw != sw || ch != sh) {
+                if (cf) { glDeleteFramebuffers(1, &cf); glDeleteTextures(1, &ct); }
+                glGenTextures(1, &ct); glBindTexture(GL_TEXTURE_2D, ct);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, sw, sh, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+                glGenFramebuffers(1, &cf); glBindFramebuffer(GL_FRAMEBUFFER, cf);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ct, 0);
+                glBindTexture(GL_TEXTURE_2D, g_scene.tex); cw = sw; ch = sh;
+            }
+            unsigned char *x = malloc((size_t)sw * sh * 4), *y = malloc((size_t)sw * sh * 4);
+            glBindFramebuffer(GL_FRAMEBUFFER, cf);
+            draw_gpumesh(quad); glReadPixels(0, 0, sw, sh, GL_RGBA, GL_UNSIGNED_BYTE, x);
+            glUseProgram(g_bloom.fin[0].p);
+            glUniform1f(g_bloom.fin[0].vt, 1.0f); glUniform1f(g_bloom.fin[0].bloom, 1.0f);
+            glUniform1f(g_bloom.fin[0].lift, 0.0f); glUniform3f(g_bloom.fin[0].flash, 1.0f, 1.0f, 1.0f);
+            glUniform1f(g_bloom.fin[0].lbh, g_dof.lbh); glUniform1f(g_bloom.fin[0].speed, speed);
+            if (speed > 0.0f) { glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, g_bloom.tex[A]); glActiveTexture(GL_TEXTURE0); }
+            draw_gpumesh(quad); glReadPixels(0, 0, sw, sh, GL_RGBA, GL_UNSIGNED_BYTE, y);
+            int mx = 0; long nd = 0;
+            for (long i = 0; i < (long)sw * sh; i++) for (int k = 0; k < 3; k++) {
+                int d = abs((int)x[i*4+k] - (int)y[i*4+k]); if (d > mx) mx = d; if (d > 1) nd++; }
+            printf("fincheck: fast%d speed %.3f lbh %.2f: max diff %d, %ld channels over 1\n", fast, speed, g_dof.lbh, mx, nd);
+            free(x); free(y);
+            glUseProgram((GLuint)cur);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        }
+    }
+#endif
     draw_gpumesh(quad);
     return 1;
 }
