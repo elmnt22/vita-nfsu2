@@ -3167,6 +3167,33 @@ static const char *BLOOM_FINAL_FAST2_FS =
     "  vec4 g=clamp(mix(lo,hi,step(0.4,q)),0.0,1.0);\n"
     "  gl_FragColor=vec4((mix(g.rgb,c,g.a)+texture2D(uGlow,vUV).rgb)*step(abs(vUV.y-0.5),uLbH),1.0);\n"
     "}\n";
+/* The two fast paths with fewer instructions (perf review D 6): the gain
+   curve's two cubics, step and mix as one cubic fitted over [0,1] with
+   g(1) >= 1 (max 2.3/255, mean 1.5/255), and the warm-colour lift
+   clamp(1-(max(r,g)-b),0,1)*0.01 as its constant 0.01 (differs only where
+   r or g exceed b; at most 3.7/255 after the curve). */
+#define FIN_TREAT_A \
+    "  c.b=((0.040048*c.b+0.139653)*c.b+0.820287)*c.b-0.000106;\n" \
+    "  c=min(c+0.01,1.0);\n" \
+    "  vec4 q=vec4(c,dot(c,vec3(0.3,0.59,0.11)));\n" \
+    "  vec4 g=clamp(((-0.673444*q+0.896295)*q+0.786722)*q-0.009072,0.0,1.0);\n"
+static const char *BLOOM_FINAL_FAST_A_FS =
+    GLSL_HEADER
+    "varying vec2 vUV; uniform sampler2D uTex; uniform sampler2D uGlow;\n"
+    "void main(){\n"
+    "  vec3 c=texture2D(uTex,vUV).rgb;\n"
+    FIN_TREAT_A
+    "  gl_FragColor=vec4(mix(g.rgb,c,g.a)+texture2D(uGlow,vUV).rgb,1.0);\n"
+    "}\n";
+static const char *BLOOM_FINAL_FAST2_A_FS =
+    GLSL_HEADER
+    "varying vec2 vUV; uniform sampler2D uTex; uniform sampler2D uGlow;\n"
+    "uniform sampler2D uSpeedTex; uniform float uSpeed; uniform float uLbH; uniform vec3 uFlash;\n"
+    "void main(){\n"
+    "  vec3 c=min(mix(texture2D(uTex,vUV).rgb,texture2D(uSpeedTex,vUV).rgb,uSpeed)*uFlash,1.0);\n"
+    FIN_TREAT_A
+    "  gl_FragColor=vec4((mix(g.rgb,c,g.a)+texture2D(uGlow,vUV).rgb)*step(abs(vUV.y-0.5),uLbH),1.0);\n"
+    "}\n";
 /* the DOF blur passes: the bloom's tap grid on the plain frame */
 static const char *DOF_BLUR_FS =
     GLSL_HEADER
@@ -3445,8 +3472,16 @@ static int bloom_setup(int sw, int sh) {
         FILE *fu = fopen("ux0:data/NFSU2/finfull.txt", "rb");
         if (fu) { fclose(fu); full = 1; }
 #endif
-        g_bloom.fin_fast = full ? 0 : bloom_program(BLOOM_FINAL_FAST_FS, "final (in-game fast path)");
-        g_bloom.fin_fast2 = full ? 0 : bloom_program(BLOOM_FINAL_FAST2_FS, "final (speed blur / letterbox fast path)");
+        /* perf review D 6: the fast paths with the gain curve as one cubic and
+           the warm-colour term as its constant; finexact.txt / OPENUG2_FINEXACT:
+           the exact curves */
+        int exact = getenv("OPENUG2_FINEXACT") != NULL;
+        {   FILE *fx = fopen("ux0:data/NFSU2/finexact.txt", "rb"); if (fx) { fclose(fx); exact = 1; } }
+        if (!full) printf("final composite curves: %s\n", exact ? "exact (finexact.txt)"
+                                                              : "one cubic, max 2.3/255 (+3.7/255 on saturated warm colours)");
+        g_bloom.fin_fast = full ? 0 : bloom_program(exact ? BLOOM_FINAL_FAST_FS : BLOOM_FINAL_FAST_A_FS, "final (in-game fast path)");
+        g_bloom.fin_fast2 = full ? 0 : bloom_program(exact ? BLOOM_FINAL_FAST2_FS : BLOOM_FINAL_FAST2_A_FS,
+                                                     "final (speed blur / letterbox fast path)");
         if (g_bloom.fin_fast2) { g_bloom.ff2_speed = glGetUniformLocation(g_bloom.fin_fast2, "uSpeed");
                                  g_bloom.ff2_lbh = glGetUniformLocation(g_bloom.fin_fast2, "uLbH");
                                  g_bloom.ff2_flash = glGetUniformLocation(g_bloom.fin_fast2, "uFlash"); }
