@@ -3107,9 +3107,9 @@ static const char *BLOOM_FINAL_FAST_FS =
 static const char *BLOOM_FINAL_FAST2_FS =
     GLSL_HEADER
     "varying vec2 vUV; uniform sampler2D uTex; uniform sampler2D uGlow;\n"
-    "uniform sampler2D uSpeedTex; uniform float uSpeed; uniform float uLbH;\n"
+    "uniform sampler2D uSpeedTex; uniform float uSpeed; uniform float uLbH; uniform vec3 uFlash;\n"
     "void main(){\n"
-    "  vec3 c=mix(texture2D(uTex,vUV).rgb,texture2D(uSpeedTex,vUV).rgb,uSpeed);\n"
+    "  vec3 c=min(mix(texture2D(uTex,vUV).rgb,texture2D(uSpeedTex,vUV).rgb,uSpeed)*uFlash,1.0);\n"
     "  c.b=((0.040048*c.b+0.139653)*c.b+0.820287)*c.b-0.000106;\n"
     "  c=clamp(c+clamp(1.0-(max(c.r,c.g)-c.b),0.0,1.0)*0.01,0.0,1.0);\n"
     "  vec4 q=vec4(c,dot(c,vec3(0.3,0.59,0.11)));\n"
@@ -3153,7 +3153,7 @@ static struct {
     GLint blur_step, glow_step, obblur_step, glow2_step;
     struct { GLuint p; GLint vt, bloom, lift, flash, lbh, dof, speed; } fin[2];   /* plain, depth of field */
     GLuint fin_fast;           /* BLOOM_FINAL_FAST_FS, 0 = always the full shader */
-    GLuint fin_fast2; GLint ff2_speed, ff2_lbh;   /* BLOOM_FINAL_FAST2_FS: speed blur / letterbox frames */
+    GLuint fin_fast2; GLint ff2_speed, ff2_lbh, ff2_flash;   /* BLOOM_FINAL_FAST2_FS: speed blur / letterbox frames */
     GLuint speed; GLint speed_ofs;   /* the speed blur passes */
     GLuint dofblur; GLint dofblur_step;
     GLuint lut;
@@ -3387,7 +3387,8 @@ static int bloom_setup(int sw, int sh) {
         g_bloom.fin_fast = full ? 0 : bloom_program(BLOOM_FINAL_FAST_FS, "final (in-game fast path)");
         g_bloom.fin_fast2 = full ? 0 : bloom_program(BLOOM_FINAL_FAST2_FS, "final (speed blur / letterbox fast path)");
         if (g_bloom.fin_fast2) { g_bloom.ff2_speed = glGetUniformLocation(g_bloom.fin_fast2, "uSpeed");
-                                 g_bloom.ff2_lbh = glGetUniformLocation(g_bloom.fin_fast2, "uLbH"); }
+                                 g_bloom.ff2_lbh = glGetUniformLocation(g_bloom.fin_fast2, "uLbH");
+                                 g_bloom.ff2_flash = glGetUniformLocation(g_bloom.fin_fast2, "uFlash"); }
         printf("final composite: %s\n", g_bloom.fin_fast ? "in-game fast path on plain frames"
                : lut ? "full shader (LUT)" : "full shader (finfull.txt)");
     }
@@ -3639,10 +3640,11 @@ composite:;  /* screen = treatment(dof(scene)) + G */
     if (g_bloom.fin_fast && !dof && speed == 0.0f && g_vt_on && !g_vt_lift && g_bloom_on
         && g_flash[0] == 1.0f && g_flash[1] == 1.0f && g_flash[2] == 1.0f && g_dof.lbh >= 0.5f) {
         glUseProgram(g_bloom.fin_fast);   /* same output as fin[0] on these inputs */
-    } else if (g_bloom.fin_fast2 && !dof && g_vt_on && !g_vt_lift && g_bloom_on
-               && g_flash[0] == 1.0f && g_flash[1] == 1.0f && g_flash[2] == 1.0f) {
-        glUseProgram(g_bloom.fin_fast2);   /* the same with the speed mix and the letterbox */
+    } else if (g_bloom.fin_fast2 && !dof && g_vt_on && !g_vt_lift && g_bloom_on) {
+        /* the same with the speed mix, the letterbox and the flash / rain tint */
+        glUseProgram(g_bloom.fin_fast2);
         glUniform1f(g_bloom.ff2_speed, speed);
+        glUniform3f(g_bloom.ff2_flash, g_flash[0], g_flash[1], g_flash[2]);
         glUniform1f(g_bloom.ff2_lbh, g_dof.lbh);
         glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, speed > 0.0f ? g_bloom.tex[A] : g_scene.tex);
     } else {   const int f = dof;
@@ -3683,7 +3685,7 @@ composite:;  /* screen = treatment(dof(scene)) + G */
             draw_gpumesh(quad); glReadPixels(0, 0, sw, sh, GL_RGBA, GL_UNSIGNED_BYTE, x);
             glUseProgram(g_bloom.fin[0].p);
             glUniform1f(g_bloom.fin[0].vt, 1.0f); glUniform1f(g_bloom.fin[0].bloom, 1.0f);
-            glUniform1f(g_bloom.fin[0].lift, 0.0f); glUniform3f(g_bloom.fin[0].flash, 1.0f, 1.0f, 1.0f);
+            glUniform1f(g_bloom.fin[0].lift, 0.0f); glUniform3f(g_bloom.fin[0].flash, g_flash[0], g_flash[1], g_flash[2]);
             glUniform1f(g_bloom.fin[0].lbh, g_dof.lbh); glUniform1f(g_bloom.fin[0].speed, speed);
             if (speed > 0.0f) { glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, g_bloom.tex[A]); glActiveTexture(GL_TEXTURE0); }
             draw_gpumesh(quad); glReadPixels(0, 0, sw, sh, GL_RGBA, GL_UNSIGNED_BYTE, y);
