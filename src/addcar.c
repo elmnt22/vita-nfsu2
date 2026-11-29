@@ -180,8 +180,8 @@ static int convert(const AcCar *c)
     unsigned char *out = NULL; size_t on = 0; CcStats st;
     int r = cc_geometry(in, (size_t)n, c->game, c->src, c->name, &out, &on, &st);
     free(in);
-    printf("addcar: %s (%s %s): objects %ld -> %ld, %ld tris, bad %ld, %ld -> %zu KB%s\n", c->name,
-           game_dir(c->game), c->src, st.objects_in, st.objects_out, st.tris, st.bad, n >> 10, on >> 10, r ? " -- FAILED" : "");
+    printf("addcar: %s (%s %s): objects %ld -> %ld, %ld tris, bad %ld, %ld -> %lu KB%s\n", c->name,   /* no %zu: the Vita's printf has none (F9 crash) */
+           game_dir(c->game), c->src, st.objects_in, st.objects_out, st.tris, st.bad, n >> 10, (unsigned long)(on >> 10), r ? " -- FAILED" : "");
     if (r) return 0;
     snprintf(p, sizeof p, "%s/GEOMETRY.BIN", dir);
     int ok = write_all(p, out, on);
@@ -992,7 +992,7 @@ unsigned char *addcar_table(const unsigned char *payload, size_t n, size_t *outn
 {
     if (!g_n || n < 8 + REC || (n - 8) % REC) return NULL;
     size_t nret = (n - 8) / REC;
-    if (nret != ADDCAR_RETAIL_TYPES) { printf("addcar: GLOBALB has %zu car types, not %d -- no add-on cars\n", nret, ADDCAR_RETAIL_TYPES); return NULL; }
+    if (nret != ADDCAR_RETAIL_TYPES) { printf("addcar: GLOBALB has %lu car types, not %d -- no add-on cars\n", (unsigned long)nret, ADDCAR_RETAIL_TYPES); return NULL; }
     size_t on = n + (size_t)g_n * REC;
     unsigned char *o = malloc(on);
     if (!o) return NULL;

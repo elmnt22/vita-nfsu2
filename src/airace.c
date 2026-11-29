@@ -239,13 +239,20 @@ int airace_quick(int n, int player_type, const unsigned char *player_built,
         o->id = 100 + i;
         snprintf(o->name, sizeof o->name, "%s", names[i]);
         o->type = pick_car(rng, airace_type_suv(player_type), plevel);
-#ifdef OPENUG2_SIM_PRE_H
-        {   /* test aid (simulator): OPENUG2_SIM_OPPCAR="NAME" = opponent 0's car (an add-on car by name) */
-            const char *e = getenv("OPENUG2_SIM_OPPCAR");
-            int a = e && !i ? addcar_index(e) : -1;
-            if (a >= 0 && ADDCAR_RETAIL_TYPES + a < g_ntypes) o->type = ADDCAR_RETAIL_TYPES + a;
+        {   /* test aid (F9 Vita pass): ux0:data/NFSU2/oppcars.txt "NAME NAME NAME" = opponents 0.. drive
+               those add-on cars (by name; a name that is not one keeps the game's pick) */
+            char nm[3][32] = { "", "", "" };
+            FILE *of = i < 3 ? fopen("ux0:data/NFSU2/oppcars.txt", "r") : NULL;
+            if (of) {
+                int got = fscanf(of, "%31s %31s %31s", nm[0], nm[1], nm[2]);
+                fclose(of);
+                int a = got > i ? addcar_index(nm[i]) : -1;
+                if (a >= 0 && ADDCAR_RETAIL_TYPES + a < g_ntypes) {
+                    o->type = ADDCAR_RETAIL_TYPES + a;
+                    printf("airace: test aid oppcars.txt: opponent %d = %s%c", i, nm[i], 10);
+                }
+            }
         }
-#endif
         snprintf(o->car, sizeof o->car, "%s", airace_type_name(o->type));
         o->skin = o->id - 0x62;
         /* 0x4fed00: the first skill whose cumulative chance covers r */

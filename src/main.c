@@ -16047,14 +16047,22 @@ int main(int argc, char **argv) {
     /* The Vita launches with no command line: use the game data copied to
        ux0:data/NFSU2 and the native 960x544 screen. */
     static char vita_track[32];
+    static char vita_car[32];
     static char *vita_argv[] = { "nfsu2", "ux0:data/NFSU2", "--resolution", "960x544", "--hud",
-                                 "--perf-csv", "ux0:data/NFSU2/logs/latest/perf.csv", "--track", vita_track, NULL };
+                                 "--perf-csv", "ux0:data/NFSU2/logs/latest/perf.csv", "--track", vita_track, NULL,
+                                 NULL, NULL };
     if (argc <= 1) {
         argc = 7; argv = vita_argv;
         FILE *vf = fopen(VENUE_FILE, "r");
         if (vf) {
             if (fscanf(vf, "%31s %d", vita_track, &g_boot_ev) == 2 && !strncmp(vita_track, "STREAM", 6)) {
                 argc = 9; g_in_venue = 1;
+                /* test aid (F9 Vita pass): testcar.txt "NAME" = the venue boot's player car (--car) */
+                FILE *tc = fopen("ux0:data/NFSU2/testcar.txt", "r");
+                if (tc) {
+                    if (fscanf(tc, "%31s", vita_car) == 1) { vita_argv[9] = "--car"; vita_argv[10] = vita_car; argc = 11; }
+                    fclose(tc);
+                }
             } else g_boot_ev = 0;
             fclose(vf);
             remove(VENUE_FILE);
@@ -16069,7 +16077,7 @@ int main(int argc, char **argv) {
     {   /* Settings "Logs: off" (nolog.txt): no perf.csv either */
         extern int vita_logs_off(void);
         if (vita_logs_off() && argv == vita_argv) {
-            vita_argv[5] = vita_argv[7]; vita_argv[6] = vita_argv[8]; vita_argv[7] = NULL;
+            for (int k = 5; k + 2 < (int)(sizeof vita_argv / sizeof *vita_argv); k++) vita_argv[k] = vita_argv[k + 2];
             argc -= 2;
         }
     }
