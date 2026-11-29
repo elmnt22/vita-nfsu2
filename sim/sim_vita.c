@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <stdarg.h>
 #include <fcntl.h>
 #include <io.h>
@@ -328,6 +329,83 @@ void vita_parallel_for(int n, void (*fn)(int i, void *ctx), void *ctx) { for (in
 void vita_parallel_async(int n, void (*fn)(int i, void *ctx), void *ctx) { for (int i = 0; i < n; i++) fn(i, ctx); }
 void vita_parallel_join(void) {}
 int vita_parallel_pending(void) { return 0; }
+/* test aid: each cutout wheel texture once, its share of texels under 0.5 alpha */
+void sim_wheel_census(unsigned tex, unsigned mat, unsigned vbo, unsigned ibo, int nidx)
+{
+    static unsigned seen[512]; static int nseen;
+    for (int i = 0; i < nseen; i++) if (seen[i] == (tex << 16 ^ ibo)) return;
+    if (nseen < 512) seen[nseen++] = tex << 16 ^ ibo;
+    typedef void (APIENTRY *GetTexImg)(GLenum, GLint, GLenum, GLenum, void *);
+    typedef void (APIENTRY *GetTexLvl)(GLenum, GLint, GLenum, GLint *);
+    GetTexImg gti = (GetTexImg)SDL_GL_GetProcAddress("glGetTexImage");
+    GetTexLvl gtl = (GetTexLvl)SDL_GL_GetProcAddress("glGetTexLevelParameteriv");
+    GLint w = 0, h = 0;
+    if (gtl) { gtl(GL_TEXTURE_2D, 0, 0x1000, &w); gtl(GL_TEXTURE_2D, 0, 0x1001, &h); }
+    if (!gti || w <= 0 || h <= 0 || w > 2048 || h > 2048) return;
+    unsigned char *pix = (unsigned char *)malloc((size_t)w * h * 4);
+    if (!pix) return;
+    gti(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pix);
+    long under = 0, touched = 0;
+    for (long i = 0; i < (long)w * h; i++) under += pix[i * 4 + 3] < 128;
+    {   /* the mesh's UV triangles: texels under 0.5 inside each one's box (+1 texel) */
+        typedef void (APIENTRY *GetBuf)(GLenum, GLintptr, GLsizeiptr, void *);
+        GetBuf gbs = (GetBuf)SDL_GL_GetProcAddress("glGetBufferSubData");
+        GLint vsz = 0, cur = 0, ce = 0;
+        glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &cur);
+        glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &ce);
+        glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &vsz);
+        float *v = (float *)malloc((size_t)vsz + 4);
+        unsigned short *ix = (unsigned short *)malloc((size_t)nidx * 2 + 2);
+        unsigned char *mark = (unsigned char *)calloc((size_t)w * h, 1);
+        if (gbs && v && ix && mark) {
+            gbs(GL_ARRAY_BUFFER, 0, vsz, v);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+            gbs(GL_ELEMENT_ARRAY_BUFFER, 0, (GLsizeiptr)nidx * 2, ix);
+            int nvx = vsz / 20;
+            for (int t = 0; t + 2 < nidx; t += 3) {
+                float u0 = 1e9f, u1 = -1e9f, v0 = 1e9f, v1 = -1e9f, P[3][2];
+                if (ix[t] >= nvx || ix[t + 1] >= nvx || ix[t + 2] >= nvx) continue;
+                for (int k = 0; k < 3; k++) {
+                    const float *q = v + ix[t + k] * 5 + 3;
+                    P[k][0] = q[0] * w; P[k][1] = q[1] * h;
+                    if (q[0] < u0) u0 = q[0];
+                    if (q[0] > u1) u1 = q[0];
+                    if (q[1] < v0) v0 = q[1];
+                    if (q[1] > v1) v1 = q[1];
+                }
+                int x0 = (int)floorf(u0 * w) - 1, x1 = (int)floorf(u1 * w) + 1;
+                int y0 = (int)floorf(v0 * h) - 1, y1 = (int)floorf(v1 * h) + 1;
+                if (x1 - x0 > 4 * w) x1 = x0 + 4 * w;
+                if (y1 - y0 > 4 * h) y1 = y0 + 4 * h;
+                for (int y = y0; y <= y1; y++)
+                    for (int x = x0; x <= x1; x++) {
+                        /* texel centre within 1.5 texels of the triangle (bilinear reach) */
+                        float px = x + 0.5f, py = y + 0.5f, dmin = 1e9f; int sgn = 0;
+                        for (int e = 0; e < 3; e++) {
+                            const float *a = P[e], *b = P[(e + 1) % 3];
+                            float ex = b[0] - a[0], ey = b[1] - a[1], wx = px - a[0], wy = py - a[1];
+                            float cr = ex * wy - ey * wx; sgn += cr > 0 ? 1 : cr < 0 ? -1 : 0;
+                            float l2 = ex * ex + ey * ey, s = l2 > 0 ? (wx * ex + wy * ey) / l2 : 0;
+                            if (s < 0) s = 0;
+                            if (s > 1) s = 1;
+                            float dx = wx - s * ex, dy = wy - s * ey, d = sqrtf(dx * dx + dy * dy);
+                            if (d < dmin) dmin = d;
+                        }
+                        if (!(sgn == 3 || sgn == -3 || dmin <= 1.5f)) continue;
+                        long o = (long)(((y % h) + h) % h) * w + (((x % w) + w) % w);
+                        if (!mark[o]) { mark[o] = 1; touched += pix[o * 4 + 3] < 128; }
+                    }
+            }
+        }
+        free(mark); free(v); free(ix);
+        glBindBuffer(GL_ARRAY_BUFFER, (GLuint)cur);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, (GLuint)ce);
+    }
+    printf("wheelcut census: tex %u mat %08x %dx%d, %.1f%% texels under 0.5 alpha, %ld of them under the mesh's UV boxes (%d tris)\n",
+           tex, mat, w, h, 100.0 * under / ((double)w * h), touched, nidx / 3);
+    free(pix);
+}
 /* GPU-buffer copies: inline here (the Vita runs them on a worker) */
 void vita_copy_push(void *dst, const void *src, unsigned n) { memcpy(dst, src, n); }
 int vita_copy_idle(void) { return 1; }

@@ -4831,6 +4831,14 @@ void render_wheel_mesh_n(const RProg *r, GpuMesh *mesh, GLuint texture, int mode
        TIRE and RIM retain their authored cutout textures. */
     if (mesh->car_material == N2_MAT_INTERIOR) cut = 0;
     glBindTexture(GL_TEXTURE_2D,texture);
+#ifdef OPENUG2_SIM_PRE_H
+    {   /* test aid (OPENUG2_WHEELCENSUS=1): each cutout wheel slice's texels under
+           0.5 alpha within its UV triangles (reviewer D item 4a, 11-29) */
+        static int census = -1;
+        if (census < 0) census = getenv("OPENUG2_WHEELCENSUS") != NULL;
+        if (cut && census) { void sim_wheel_census(unsigned, unsigned, unsigned, unsigned, int); sim_wheel_census(texture, mesh->car_material, mesh->vbo, mesh->ibo, mesh->nidx); }
+    }
+#endif
     glUniform1f(r->uUseTex,texture?1.0f:0.0f);
     glUniform1f(r->uAlphaTest,cut?1.0f:0.0f);
     glUniform1f(r->uTextureAlpha,translucent?1.0f:0.0f);
