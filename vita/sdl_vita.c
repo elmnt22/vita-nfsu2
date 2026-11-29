@@ -1491,11 +1491,27 @@ static void vita_probe_frame(void) {
     /* non-display scenes only: the display scene also counts the wait for the
        flip, which hides savings of passes that also save CPU time (review M1) */
     if (frame == PROBE_SETTLE) mark = gx_busy_s[0];
+    /* the HUD is drawn in the display scene (review M-D4): for that pass the
+       phase's lowest display-scene time per frame (the floor has no flip wait) */
+    static uint32_t dprev; static double dmin;
+    { uint32_t d = gx_busy_s[1]; double dm = (d - dprev) / 1000.0; dprev = d;
+      if (frame == PROBE_SETTLE) dmin = 1e9;
+      if (frame > PROBE_SETTLE && dm > 0.0 && dm < dmin) dmin = dm; }
     if (++frame == PROBE_PHASE) {
         double ms = (gx_busy_s[0] - mark) / 1000.0 / (PROBE_PHASE - PROBE_SETTLE);
+        static double dbase = -1;
+        if (k == 0) dbase = dmin < 1e8 ? dmin : -1;
+        if (k == 10) {   /* HUD: display floor with the skip against the baseline before */
+            if (dbase >= 0 && dmin < 1e8) { g_probe_ms[k] += dmin; g_probe_n[k]++; g_probe_base_ms[k] += dbase; g_probe_base_n[k]++; }
+            frame = 0;
+            phase++;
+            k = (phase & 1) ? (int)(phase / 2) + 1 : 0;
+            vita_probe_skip = k;
+            return;
+        }
         if (k == 0) {
             /* this baseline pairs with the skip before it and the one after */
-            if (phase > 0) { g_probe_base_ms[phase / 2] += ms; g_probe_base_n[phase / 2]++; }
+            if (phase > 0 && phase / 2 != 10) { g_probe_base_ms[phase / 2] += ms; g_probe_base_n[phase / 2]++; }
             last_base = ms;
             g_probe_ms[0] += ms; g_probe_n[0]++;
         } else {

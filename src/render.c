@@ -3733,7 +3733,13 @@ composite:;  /* screen = treatment(dof(scene)) + G */
             glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, g_bloom.tex[next]);
             glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, g_bloom.lut);
             glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g_scene.tex);
+            /* blended (the output's alpha is 1, same pixels): two opaque quads
+               let the GPU's hidden-surface removal shade only the second, which
+               halved the measured fill (review M-D1) */
+            glDisable(GL_DEPTH_TEST);
+            glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             draw_gpumesh(quad); draw_gpumesh(quad);
+            glDisable(GL_BLEND);
         }
     }
 #endif
