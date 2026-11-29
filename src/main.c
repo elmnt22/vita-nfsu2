@@ -2914,6 +2914,15 @@ static void shared_cartex_load(const char *dataroot) {
         else printf("car textures: %s not read (memory?), tried again later\n", sp);
     }
 }
+/* F1: an add-on car's own game's shared car materials (addcar_global_pack, kept): their TPK
+   blocks, opened once per pack */
+static N2Tpk addcar_pack_tpk(const unsigned char *p, long l) {
+    static const unsigned char *lp[2]; static N2Tpk lt[2];
+    for (int i = 0; i < 2; i++) if (lp[i] == p) return lt[i];
+    int i = lp[0] ? 1 : 0;   /* two packs at most (MW, Carbon), both kept: never replaced */
+    lp[i] = p; lt[i] = n2_tpk_open(p, l);
+    return lt[i];
+}
 /* GitHub #37: the garage car select's car files (GEOMETRY.BIN + TEXTURES.BIN,
    ~600 ms of the ~1.2 s switch on the Vita, hwlog play1116b) read on a
    worker while the menus keep running; the switch then starts from memory.
@@ -3056,6 +3065,12 @@ static int prepare_car_switch_(CarSwitchCandidate *candidate,
     if(candidate->globaldata)
         candidate->nkeys+=n2_tpk_keys(candidate->globaldata,candidate->globaltpk,
                                       candidate->keys+candidate->nkeys,512-candidate->nkeys);
+    long xpl = 0; const unsigned char *xp = addcar_global_pack(name, &xpl);   /* F1 */
+    N2Tpk xpt; memset(&xpt, 0, sizeof xpt); int xpn = 0;
+    if (xp) {
+        xpt = addcar_pack_tpk(xp, xpl);
+        candidate->nkeys += n2_tpk_keys(xp, xpt, candidate->keys + candidate->nkeys, 512 - candidate->nkeys);
+    }
     candidate->config.body_kit = 0;
     if (g_load_cfg) candidate->config = *g_load_cfg;
     if (g_load_pp) memcpy(candidate->config.perf, g_load_pp->fit, sizeof candidate->config.perf);
@@ -3125,6 +3140,11 @@ static int prepare_car_switch_(CarSwitchCandidate *candidate,
         N2Tex tex = {0};
         int loaded=candidate->texdata && n2_load_car_tex_by_key(
             candidate->texdata,candidate->texlen,key,&tex);
+        if (!loaded && xp) {   /* F1: its own game's shared materials before UG2's GLOBALB */
+            free(tex.rgb); free(tex.alpha); free(tex.dxt); memset(&tex, 0, sizeof tex);
+            loaded = n2_tpk_decode(xp, xpl, xpt, key, &tex);
+            xpn += loaded;
+        }
         if (!loaded && shared) {
             free(tex.rgb); free(tex.alpha); free(tex.dxt); memset(&tex, 0, sizeof tex);
             loaded = (key == skin1 && skinn != skin1 && n2_load_car_tex_by_key(shared, sharedlen, skinn, &tex)) ||
@@ -3152,6 +3172,7 @@ static int prepare_car_switch_(CarSwitchCandidate *candidate,
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     }
     if (shared != g_shared_cartex) free(shared);
+    if (xp) printf("car %s: %d textures from its own game's shared car materials\n", name, xpn);
     if (own_pack) candidate->shadow = car_shadow_load(candidate->texdata, candidate->texlen, car_shadow_key(name, 0));
     hitch_mark("car.textures");
     return 1;

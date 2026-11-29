@@ -42,6 +42,10 @@ const AcHyb *addcar_hyb(const char *name);
 /* the EE patch file of layer 0 (engine, car_<id>_eng_mb_ee.abk) / 1 (exhaust, _exh_); 0 = none */
 int addcar_ee_path(const char *name, int layer, char *out, size_t cap);
 
+/* F1: the car's own game's shared car materials (from its GLOBALB) as a UG2-layout TPK for
+   n2_tpk_open / n2_tpk_decode, kept; NULL for a UG2 car or when the source GLOBALB is missing */
+const unsigned char *addcar_global_pack(const char *car, long *len);
+
 /* converts every car whose cache is missing or older (progress 0..1 for the loading
    screen); returns how many failed. Also done on demand by the first load of a car. */
 int addcar_prepare(void (*progress)(float frac));

@@ -196,6 +196,218 @@ static int convert(const AcCar *c)
     char m[96]; int ml = snprintf(m, sizeof m, "carconv %d %d %lld\n", CC_VERSION, c->game, fsize(raw));
     return write_all(p, m, (size_t)ml);
 }
+/* ---- F1: the source game's shared car materials ----
+   MW / Carbon cars name textures their own game keeps in GLOBAL/GLOBALB.BUN, not in the car's
+   pack: tyres (TIRE_STYLE01/_N, TIRE_BACK, TREAD), brake rotors, DOORLINE, RADIATOR, the
+   DRIVER_CUTOUT silhouette, METAL_SWATCH, grilles ... UG2's GLOBALB has a few of the names
+   (CARBONFIBRE, GRILL_01/02, INTERCOOLER, CARBOTTOM) and none of the rest, so those parts drew
+   flat. The textures the converted cars' 0x134012 slots name are copied out of the source
+   GLOBALB into one small pack per game in UG2's TPK layout (0x7c rows, n2_tpk_decode):
+   cache/addcars/_<GAME>_GLOBALTEX.BIN (MW 21 textures 0.5 MB, Carbon 28 0.9 MB). Carbon's rows
+   (TPK version 8: 0x59 bytes + name) are UG2's fields 0x10 earlier, same format tags. Left
+   out: the window / defroster / mask slots and the plate (UG2's glass and plate draw them). */
+#define GT_VERSION 1
+static unsigned gt_u32(const unsigned char *p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
+static void gt_w32(unsigned char *p, unsigned v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
+static int gt_skip(uint32_t k)
+{
+    switch (k) {
+    case 0x7b220ddfu: case 0x1b0763a0u: case 0xd195be56u: case 0xe7e4ef49u: case 0x4cdebfcau:
+    case 0x60f8b13cu: case 0x0ab88f5du: case 0x1b049702u: /* WINDOW_*, REAR_DEFROSTER, WINDOW_MASK */
+    case 0x4c95c6f8u:                                     /* LICENSEPLATE */
+        return 1;
+    }
+    return 0;
+}
+static void gt_path(char *out, size_t cap, int game, const char *ext)
+{
+    snprintf(out, cap, "%s/cache/addcars/_%s_GLOBALTEX.%s", g_dataroot, game == CC_GAME_CARBON ? "CARBON" : "MW", ext);
+}
+/* the slot keys of every converted car of this game */
+static void gt_slots(const unsigned char *d, long b, long e, uint32_t *keys, int *n, int cap)
+{
+    while (b + 8 <= e) {
+        unsigned id = gt_u32(d + b), sz = gt_u32(d + b + 4);
+        long s = b + 8;
+        if ((long)sz > e - s) return;
+        if (id & 0x80000000u) gt_slots(d, s, s + sz, keys, n, cap);
+        else if (id == 0x134012u)
+            for (long k = 0; k + 8 <= (long)sz; k += 8) {
+                uint32_t v = gt_u32(d + s + k); int j;
+                for (j = 0; j < *n && keys[j] != v; j++) {}
+                if (j == *n && *n < cap && !gt_skip(v)) keys[(*n)++] = v;
+            }
+        b = s + sz;
+    }
+}
+/* the marker: version, the GLOBALB's size, the summed size of the game's converted models */
+static void gt_marker(int game, char *m, size_t cap)
+{
+    char p[600];
+    long long sum = 0;
+    for (int i = 0; i < NCARS; i++) {
+        if (k_cars[i].game != game) continue;
+        cache_dir(p, sizeof p, k_cars + i); strcat(p, "/GEOMETRY.BIN");
+        long long s = fsize(p);
+        if (s > 0) sum += s;
+    }
+    snprintf(p, sizeof p, AC_RAW "/%s/GLOBAL/GLOBALB.BUN", game_dir(game));
+    snprintf(m, cap, "globaltex %d %lld %lld\n", GT_VERSION, fsize(p), sum);
+}
+typedef struct { unsigned char rec[0x70]; const unsigned char *px, *pal; unsigned pxn, paln; } GtTex;
+static int gt_build(int game)
+{
+    char p[600], m[96];
+    uint32_t want[512]; int nw = 0;
+    for (int i = 0; i < NCARS; i++) {
+        if (k_cars[i].game != game) continue;
+        cache_dir(p, sizeof p, k_cars + i); strcat(p, "/GEOMETRY.BIN");
+        long n = 0; unsigned char *g = read_all(p, &n);
+        if (g) { gt_slots(g, 0, n, want, &nw, 512); free(g); }
+    }
+    snprintf(p, sizeof p, AC_RAW "/%s/GLOBAL/GLOBALB.BUN", game_dir(game));
+    FILE *f = fopen(p, "rb");
+    if (!f) { printf("addcar: no %s (shared car textures)\n", p); return 0; }
+    static GtTex tx[64]; int nt = 0;
+    unsigned char *keep[16]; int nkeep = 0;   /* the TPK chunks textures were taken from */
+    unsigned char h[8];
+    long pos = 0;
+    while (fseek(f, pos, SEEK_SET) == 0 && fread(h, 1, 8, f) == 8) {
+        unsigned id = gt_u32(h), sz = gt_u32(h + 4);
+        long next = pos + 8 + (long)sz;
+        if (id != 0xb3300000u || nkeep >= 16) { pos = next; continue; }
+        unsigned char *c = malloc(sz ? sz : 1);
+        if (!c || fread(c, 1, sz, f) != sz) { free(c); break; }
+        /* b3310000 { 33310001 version, 33310004 rows }, b3320000 { 33320002 pixels } */
+        long hb = -1, he = 0, rows = -1, rowsn = 0, px = -1; unsigned ver = 0;
+        for (long o = 0; o + 8 <= (long)sz;) {
+            unsigned cid = gt_u32(c + o), cs = gt_u32(c + o + 4);
+            if ((long)cs > (long)sz - o - 8) break;
+            if (cid == 0xb3310000u) { hb = o + 8; he = hb + cs; }
+            if (cid == 0xb3320000u)
+                for (long q = o + 8; q + 8 <= o + 8 + (long)cs;) {
+                    unsigned qi = gt_u32(c + q), qs = gt_u32(c + q + 4);
+                    if (qi == 0x33320002u) {   /* 0x80-aligned from the chunk header, past the 0x11 filler */
+                        long r = q + 8, run = 0;
+                        while (r + run < q + 8 + (long)qs && c[r + run] == 0x11) run++;
+                        run &= ~3L;
+                        long a = run - (run + 8) % 0x80;
+                        px = r + (a >= 0 ? a : run);
+                    }
+                    q += 8 + qs;
+                }
+            o += 8 + cs;
+        }
+        for (long o = hb; hb >= 0 && o + 8 <= he;) {
+            unsigned cid = gt_u32(c + o), cs = gt_u32(c + o + 4);
+            if (cid == 0x33310001u) ver = gt_u32(c + o + 8);
+            if (cid == 0x33310004u) { rows = o + 8; rowsn = cs; }
+            o += 8 + cs;
+        }
+        int took = 0;
+        if (rows >= 0 && px >= 0) {
+            long e = rows + rowsn, r = rows;
+            if (ver < 8) while (r < e && c[r] == 0x11) r++;
+            while (r < e && nt < 64) {
+                const unsigned char *q = c + r;
+                GtTex t; memset(&t, 0, sizeof t);
+                unsigned key, off, paloff, size, palsz;
+                long step;
+                if (ver >= 8) {   /* Carbon: 12 pad, key +0xc ... w/h +0x28, tag +0x2e, name length +0x58 */
+                    if (r + 0x59 > e) break;
+                    step = 0x59 + q[0x58];
+                    key = gt_u32(q + 0xc); off = gt_u32(q + 0x14); paloff = gt_u32(q + 0x18);
+                    size = gt_u32(q + 0x1c); palsz = gt_u32(q + 0x20);
+                    int nl = q[0x58] < 23 ? q[0x58] : 23;
+                    memcpy(t.rec, q + 0x59, (size_t)nl);
+                    t.rec[23] = 0;
+                    gt_w32(t.rec + 0x18, key); gt_w32(t.rec + 0x1c, gt_u32(q + 0x10));
+                    gt_w32(t.rec + 0x2c, size); gt_w32(t.rec + 0x30, palsz);
+                    memcpy(t.rec + 0x38, q + 0x28, 0x20);   /* w, h, shifts, tag, mips, order, usage, blend, wz: +0x28.. -> +0x38.. */
+                } else {          /* UG2 / MW: 0x7c rows, the record from +12 */
+                    if (r + 0x7c > e) break;
+                    step = 0x7c;
+                    memcpy(t.rec, q + 12, 0x70);
+                    key = gt_u32(q + 12 + 0x18); off = gt_u32(q + 12 + 0x24); paloff = gt_u32(q + 12 + 0x28);
+                    size = gt_u32(q + 12 + 0x2c); palsz = gt_u32(q + 12 + 0x30);
+                }
+                r += step;
+                int j, dup = 0;
+                for (j = 0; j < nw && want[j] != key; j++) {}
+                for (int k = 0; k < nt; k++) if (gt_u32(tx[k].rec + 0x18) == key) dup = 1;
+                if (j == nw || dup || !(t.rec[0] >= 'A' && t.rec[0] <= 'Z')) continue;
+                if (px + (long)off + (long)size > (long)sz || (palsz >= 1024 && px + (long)paloff + (long)palsz > (long)sz)) continue;
+                t.px = c + px + off; t.pxn = size;
+                if (palsz >= 1024) { t.pal = c + px + paloff; t.paln = palsz; }
+                tx[nt++] = t; took = 1;
+            }
+        }
+        if (took) keep[nkeep++] = c; else free(c);
+        pos = next;
+    }
+    fclose(f);
+    /* b3300000 { b3310000 { 33310004 rows } b3320000 { 33320002 0x78 filler, pixels 0x80-aligned } } */
+    long pxn = 0;
+    for (int i = 0; i < nt; i++) {
+        pxn = (pxn + 0x7f) & ~0x7fL; gt_w32(tx[i].rec + 0x24, (unsigned)pxn); pxn += tx[i].pxn;
+        if (tx[i].pal) { pxn = (pxn + 0x7f) & ~0x7fL; gt_w32(tx[i].rec + 0x28, (unsigned)pxn); pxn += tx[i].paln; }
+    }
+    pxn = (pxn + 0x7f) & ~0x7fL;
+    long rowsz = 0x7cL * nt, hsz = 8 + rowsz, psz = 8 + 0x78 + pxn, tot = 8 + 8 + hsz + 8 + psz;
+    unsigned char *o = calloc((size_t)tot, 1);
+    int ok = 0;
+    if (o && nt) {
+        unsigned char *w = o;
+        gt_w32(w, 0xb3300000u); gt_w32(w + 4, (unsigned)(tot - 8)); w += 8;
+        gt_w32(w, 0xb3310000u); gt_w32(w + 4, (unsigned)hsz); w += 8;
+        gt_w32(w, 0x33310004u); gt_w32(w + 4, (unsigned)rowsz); w += 8;
+        for (int i = 0; i < nt; i++, w += 0x7c) memcpy(w + 12, tx[i].rec, 0x70);
+        gt_w32(w, 0xb3320000u); gt_w32(w + 4, (unsigned)psz); w += 8;
+        gt_w32(w, 0x33320002u); gt_w32(w + 4, (unsigned)(0x78 + pxn)); w += 8;
+        memset(w, 0x11, 0x78); w += 0x78;
+        for (int i = 0; i < nt; i++) {
+            memcpy(w + gt_u32(tx[i].rec + 0x24), tx[i].px, tx[i].pxn);
+            if (tx[i].pal) memcpy(w + gt_u32(tx[i].rec + 0x28), tx[i].pal, tx[i].paln);
+        }
+        gt_path(p, sizeof p, game, "BIN");
+        ok = write_all(p, o, (size_t)tot);
+    }
+    free(o);
+    for (int i = 0; i < nkeep; i++) free(keep[i]);
+    printf("addcar: %s shared car textures: %d of %d slot names, %ld KB%s\n", game_dir(game), nt, nw, tot >> 10, ok ? "" : " -- not written");
+    if (!ok) return 0;
+    gt_marker(game, m, sizeof m);
+    gt_path(p, sizeof p, game, "txt");
+    return write_all(p, m, strlen(m));
+}
+static int gt_ok(int game)
+{
+    char p[600], want[96], got[96] = {0};
+    gt_marker(game, want, sizeof want);
+    gt_path(p, sizeof p, game, "txt");
+    FILE *f = fopen(p, "rb");
+    if (!f) return 0;
+    size_t k = fread(got, 1, sizeof got - 1, f); fclose(f); got[k] = 0;
+    return !strcmp(got, want);
+}
+const unsigned char *addcar_global_pack(const char *car, long *len)
+{
+    static unsigned char *pk[3]; static long pl[3]; static int tried[3];
+    int i = addcar_index(car);
+    if (i < 0) return NULL;
+    int g = k_cars[g_idx[i]].game;
+    if (g < 1 || g > 2) return NULL;
+    if (!pk[g] && !tried[g]) {
+        char p[600];
+        if (!gt_ok(g)) gt_build(g);
+        gt_path(p, sizeof p, g, "BIN");
+        pk[g] = read_all(p, &pl[g]);
+        tried[g] = 1;
+    }
+    *len = pl[g];
+    return pk[g];
+}
+
 int addcar_prepare(void (*progress)(float frac))
 {
     int bad = 0;
@@ -203,6 +415,11 @@ int addcar_prepare(void (*progress)(float frac))
         if (progress) progress((float)i / (float)(g_n ? g_n : 1));
         const AcCar *c = k_cars + g_idx[i];
         if (!cache_ok(c) && !convert(c)) bad++;
+    }
+    for (int g = CC_GAME_MW; g <= CC_GAME_CARBON; g++) {   /* F1: the shared car materials, after the models */
+        int any = 0;
+        for (int i = 0; i < g_n; i++) if (k_cars[g_idx[i]].game == g) any = 1;
+        if (any && !gt_ok(g)) gt_build(g);
     }
     if (progress) progress(1.0f);
     return bad;
