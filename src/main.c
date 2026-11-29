@@ -33319,6 +33319,21 @@ int main(int argc, char **argv) {
             savenote_draw(dataroot, sw, sh);   /* "Save complete." in the corner (port addition, after the photos) */
         }
 #ifdef __vita__
+        {   /* hwshot.txt (test runs): the finished frame as a PNG at a few world
+               frames, to check render-target changes on the hardware. Each
+               capture stalls for the GPU and the write (one long frame). */
+            static int hs_on = -1;
+            if (hs_on < 0) { FILE *hf = fopen("ux0:data/NFSU2/hwshot.txt", "rb"); hs_on = hf != NULL; if (hf) fclose(hf); }
+            static const unsigned hs_at[] = { 150, 330, 900, 2400, 4800 };
+            for (int q = 0; hs_on && q < (int)(sizeof hs_at / sizeof *hs_at); q++)
+                if (g_rframe == hs_at[q]) {
+                    static unsigned hs_last;
+                    if (hs_last == g_rframe) break;
+                    hs_last = g_rframe;
+                    char hp[96]; snprintf(hp, sizeof hp, "ux0:data/NFSU2/logs/latest/shot%u.png", g_rframe);
+                    printf("hwshot: %s %s\n", hp, capture_frame_png(hp, W, H) ? "saved" : "failed");
+                }
+        }
         { extern void vita_step(const char *label); vita_step("swap"); }
         {   Uint64 sw0 = SDL_GetPerformanceCounter();
             static Uint64 swap_end;   /* last frame's swap return: busy = to this swap's start */
