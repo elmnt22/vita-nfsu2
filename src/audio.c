@@ -1570,7 +1570,13 @@ static int speech_mix(float *acc, int n) {   /* 1 = a clip is playing (SFXObj_Sp
     double step = (double)g_speech_rate / 44100.0;
     int need = (int)(pos + n * step) + 2;
     if (need > 8192) need = 8192;
-    if (need > have) { live = pull(g_speech_user, buf + have, need - have) > 0; have = need; }
+    if (need > have) {
+        int got = pull(g_speech_user, buf + have, need - have);
+        if (got < 0) got = 0;
+        if (got < need - have)   /* a short read is silence, never the buffer's old samples (GitHub #47) */
+            memset(buf + have + got, 0, sizeof(int16_t) * (size_t)(need - have - got));
+        live = got > 0; have = need;
+    }
     for (int i = 0; i < n; i++) {
         int i0 = (int)pos;
         if (i0 + 1 >= have) break;
