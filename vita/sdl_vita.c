@@ -2209,6 +2209,17 @@ static SceUID pfor_start[PFOR_WORKERS], pfor_done = -1;
 static void (*volatile pfor_fn)(int, void *);
 static void *volatile pfor_ctx;
 static volatile int pfor_next, pfor_n;
+/* hw1129s9: a call waited for every woken worker to signal, even one that
+   was not scheduled yet and found nothing left -- a 4-item contacts pass
+   that runs 0.5 ms serial took 4-10 ms. Now a worker joins a call through
+   the gate (count of joined workers, PFOR_CLOSED once the caller is done
+   taking items) and the caller waits only for the ones that joined. A worker
+   that wakes after the close goes back to sleep; one that wakes for the
+   next call joins that one (its state is published before the gate opens).
+   pforwaitall.txt = the old wait. */
+#define PFOR_CLOSED 0x10000
+static volatile int pfor_gate = PFOR_CLOSED;
+static int pfor_waitall = -1;
 
 static void pfor_run(void) {
     for (;;) {
@@ -2223,6 +2234,16 @@ static int pfor_worker(SceSize args, void *argp) {
     for (;;) {
         sceKernelWaitSema(pfor_start[w], 1, NULL);
         __sync_synchronize();
+        if (pfor_waitall != 1) {
+            int joined = 0;
+            for (;;) {
+                int v = pfor_gate;
+                if (v & PFOR_CLOSED) break;
+                if (__sync_bool_compare_and_swap(&pfor_gate, v, v + 1)) { joined = 1; break; }
+            }
+            if (!joined) continue;
+            __sync_synchronize();
+        }
         pfor_run();
         __sync_synchronize();
         sceKernelSignalSema(pfor_done, 1);
@@ -2248,6 +2269,28 @@ static int pfor_init(void) {
 }
 
 static int pfor_state;   /* 0 untried, 1 ready, -1 unavailable */
+/* publish a call (fn/ctx/n first, then the gate opens) and wake the workers */
+static int pfor_open(int n, void (*fn)(int, void *), void *ctx, int use) {
+    if (pfor_waitall < 0) {
+        SceUID f = sceIoOpen("ux0:data/NFSU2/pforwaitall.txt", SCE_O_RDONLY, 0);
+        if (f >= 0) sceIoClose(f);
+        pfor_waitall = f >= 0;
+        printf("parallel-for: %s%c", pfor_waitall ? "waits for every woken worker (pforwaitall.txt)" : "waits only for the workers that joined", 10);
+    }
+    pfor_fn = fn; pfor_ctx = ctx; pfor_n = n; pfor_next = 0;
+    __sync_synchronize();
+    pfor_gate = 0;
+    __sync_synchronize();
+    for (int w = 0; w < use; w++) sceKernelSignalSema(pfor_start[w], 1);
+    return use;
+}
+/* after the caller took what was left: close the gate, wait for the joined */
+static void pfor_close(int use) {
+    if (pfor_waitall) { sceKernelWaitSema(pfor_done, use, NULL); __sync_synchronize(); return; }
+    int joined = __sync_fetch_and_or(&pfor_gate, PFOR_CLOSED) & (PFOR_CLOSED - 1);
+    if (joined) sceKernelWaitSema(pfor_done, joined, NULL);
+    __sync_synchronize();
+}
 static int pfor_async_used;
 /* Workers only; the caller continues and collects them with
    vita_parallel_join(). */
@@ -2256,16 +2299,13 @@ void vita_parallel_async(int n, void (*fn)(int i, void *ctx), void *ctx) {
     if (pfor_async_used) { sceKernelWaitSema(pfor_done, pfor_async_used, NULL); pfor_async_used = 0; }
     if (!pfor_state) pfor_state = pfor_init() ? 1 : -1;
     if (pfor_state < 0) { for (int i = 0; i < n; i++) fn(i, ctx); return; }
-    pfor_fn = fn; pfor_ctx = ctx; pfor_n = n; pfor_next = 0;
-    __sync_synchronize();
     int use = n < PFOR_WORKERS ? n : PFOR_WORKERS;
-    for (int w = 0; w < use; w++) sceKernelSignalSema(pfor_start[w], 1);
-    pfor_async_used = use;
+    pfor_async_used = pfor_open(n, fn, ctx, use);
 }
 void vita_parallel_join(void) {
     if (!pfor_async_used) return;
-    sceKernelWaitSema(pfor_done, pfor_async_used, NULL);
-    __sync_synchronize();
+    if (!pfor_waitall) pfor_run();   /* items no worker took yet: here */
+    pfor_close(pfor_async_used);
     pfor_async_used = 0;
 }
 
@@ -2279,13 +2319,10 @@ void vita_parallel_for(int n, void (*fn)(int i, void *ctx), void *ctx) {
         for (int i = 0; i < n; i++) fn(i, ctx);
         return;
     }
-    pfor_fn = fn; pfor_ctx = ctx; pfor_n = n; pfor_next = 0;
-    __sync_synchronize();
     int use = n - 1 < PFOR_WORKERS ? n - 1 : PFOR_WORKERS;
-    for (int w = 0; w < use; w++) sceKernelSignalSema(pfor_start[w], 1);
+    pfor_open(n, fn, ctx, use);
     pfor_run();
-    sceKernelWaitSema(pfor_done, use, NULL);
-    __sync_synchronize();
+    pfor_close(use);
 }
 
 SDL_threadID SDL_ThreadID(void) { return (SDL_threadID)sceKernelGetThreadId(); }

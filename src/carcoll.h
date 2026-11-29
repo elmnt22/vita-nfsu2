@@ -106,6 +106,8 @@ void carcoll_set_prop_world_cap(int cap);
 /* the prop-only part of a contacts run (pairs with no car in them: prop
    against prop or world) stops after ms of work; 0 = no limit */
 void carcoll_set_prop_budget(float ms);
+/* ccserial.txt / cccheck.txt, read once (track setup) */
+void carcoll_read_switches(void);
 /* a hull by its exact name from a 0x80034020 container in memory (the
    smokeables' hulls in <track>.BUN); NULL when there is none */
 CarColl *carcoll_load_named(const unsigned char *bun, long len, const char *name);

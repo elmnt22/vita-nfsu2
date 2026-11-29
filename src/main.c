@@ -31201,6 +31201,7 @@ int main(int argc, char **argv) {
                     FILE *pf = fopen("ux0:data/NFSU2/noprobudget.txt", "rb");
                     off = pf || getenv("OPENUG2_NOPROPBUDGET");
                     if (pf) fclose(pf);
+                    carcoll_read_switches();
                 }
                 static int pb_was = -1; int pb_on = g_bey_xp && !off;
                 static float pb_ms = -1;   /* OPENUG2_PROPBUDGET=ms: test aid (the sim is ~50x the Vita) */

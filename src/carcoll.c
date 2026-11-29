@@ -1335,18 +1335,26 @@ static void narrow_job(int j, void *ctx)
     J->ok[j] = narrow(J->W, J->idx[j], &J->k[j], &J->hit[j]);
     J->dt[j] = SDL_GetPerformanceCounter() - t0;
 }
-static int g_cc_par = -1;
+static int g_cc_par = -1, g_cc_check = -1;
+/* the switch files, once (from the track setup, not inside a frame's run) */
+void carcoll_read_switches(void)
+{
+    if (g_cc_par >= 0) return;
+    FILE *f = fopen("ux0:data/NFSU2/ccserial.txt", "rb");
+    g_cc_par = !(f || getenv("OPENUG2_CCSERIAL"));
+    if (f) fclose(f);
+    printf("contacts: narrow passes %s\n", g_cc_par ? "on the parallel-for (cores 0-2)" : "serial (ccserial.txt)");
+    f = fopen("ux0:data/NFSU2/cccheck.txt", "rb");
+    g_cc_check = f || getenv("OPENUG2_CCCHECK");
+    if (f) fclose(f);
+    if (g_cc_check) printf("contacts: parallel narrow passes checked against serial\n");
+}
 static long g_cc_par_passes, g_cc_par_narrows;
 #define CC_PAR_MIN 4   /* fewer narrows than this: not worth waking the workers */
 /* *prop_used: the time of the prop-only pairs' narrows is added to it */
 static void narrow_pass(World *W, const int *idx, int cnt, Contact *list, int *nl, Uint64 *prop_used)
 {
-    if (g_cc_par < 0) {
-        FILE *f = fopen("ux0:data/NFSU2/ccserial.txt", "rb");
-        g_cc_par = !(f || getenv("OPENUG2_CCSERIAL"));
-        if (f) fclose(f);
-        printf("contacts: narrow passes %s\n", g_cc_par ? "on the parallel-for (cores 0-2)" : "serial (ccserial.txt)");
-    }
+    if (g_cc_par < 0) carcoll_read_switches();
     if (!g_cc_par || cnt < CC_PAR_MIN) {
         for (int j = 0; j < cnt; j++) {
             Contact c;
@@ -1360,14 +1368,8 @@ static void narrow_pass(World *W, const int *idx, int cnt, Contact *list, int *n
     static Contact k[MAXPAIR]; static int ok[MAXPAIR]; static unsigned char hit[MAXPAIR]; static Uint64 dt[MAXPAIR];
     /* cccheck.txt / OPENUG2_CCCHECK: every parallel pass also runs serial
        first and the pair states + contact lists are compared bit for bit */
-    static int check = -1; static long chk_pass, chk_bad;
+    int check = g_cc_check; static long chk_pass, chk_bad;
     static CPair pb0[MAXPAIR], pb1[MAXPAIR]; static Contact lb0[MAXPAIR], lb1[MAXPAIR]; int nl1 = 0;
-    if (check < 0) {
-        FILE *f = fopen("ux0:data/NFSU2/cccheck.txt", "rb");
-        check = f || getenv("OPENUG2_CCCHECK");
-        if (f) fclose(f);
-        if (check) printf("contacts: parallel narrow passes checked against serial\n");
-    }
     if (check) {
         memcpy(pb0, W->pairs, (size_t)W->npairs * sizeof *pb0);
         memcpy(lb0, list, (size_t)*nl * sizeof *lb0);
