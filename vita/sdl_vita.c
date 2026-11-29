@@ -2321,7 +2321,13 @@ void vita_parallel_async(int n, void (*fn)(int i, void *ctx), void *ctx) {
 }
 void vita_parallel_join(void) {
     if (!pfor_async_used) return;
-    if (!pfor_waitall) pfor_run();   /* items no worker took yet: here */
+    /* never runs the items here: a join can sit inside other work (the
+       parallel-for's own join is in the middle of a contacts run), and an
+       async job (traffic steps) run on this thread there is re-entrant (s11
+       freezes + cccheck mismatches). The workers were woken with the gate
+       open, so one joins; once one has, the joined ones finish every item. */
+    if (!pfor_waitall)
+        while (!(pfor_gate & (PFOR_CLOSED - 1)) && pfor_next < pfor_n) sceKernelDelayThread(50);
     pfor_close(pfor_async_used);
     pfor_async_used = 0;
 }
