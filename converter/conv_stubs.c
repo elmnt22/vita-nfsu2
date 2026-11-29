@@ -87,6 +87,7 @@ int addcar_count(void) { return 0; }
 const char *addcar_name(int i) { (void)i; return NULL; }
 int addcar_logo(int i, const char **badge, const char **brand) { (void)i; *badge = *brand = NULL; return 0; }
 const char *addcar_logo_file(void) { return ""; }
+int addcar_index(const char *name) { (void)name; return -1; }
 int xpcity_outdated(int pick) { (void)pick; return 0; }
 int xpcity_lean(const char *track) { (void)track; return 0; }
 int xpcity_stream_path(const char *track, char *out, size_t n) { (void)track; (void)out; (void)n; return 0; }

@@ -74,6 +74,15 @@ stream, then the companion `.BUN` last: with both `.BUN` files there the game
 takes the city), skipping files already there at the same size. The game
 turns the expansion on when it finds them.
 
+World Expansion: Cars: the add-on cars' files (`xp_cars_manifest.inc`,
+`tools/gen_xp_cars_manifest.py` -- read from the game's own tables: each
+car's `CARS/<car>/GEOMETRY.BIN` + `TEXTURES.BIN`, the game's `GLOBALB.BUN`
+and front end (logos), every sound bank a car can play) are checked and sent
+the same way, before the cities: the shared files and sounds, the textures,
+then each car's `GEOMETRY.BIN` last (the game takes a car once that is
+there). A game's cars go only when all its car files are there. The game
+converts them on its next start, on its loading screen.
+
 When sending, the Vita's old `.idx` files are deleted first and each track's
 index goes up last, so a cut-off transfer reads as "not converted" (the Vita
 then converts that track itself) instead of as a broken set.

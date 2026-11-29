@@ -6,7 +6,7 @@
 #include "world_tiles.h"
 
 #define XPP_NCITY 2                 /* 0 = Rockport (Most Wanted), 1 = Palmont (Carbon) */
-#define XPP_FILES_PER_CITY (12 + 400 + 300)   /* + MW race maps (266) */
+#define XPP_FILES_PER_CITY (12 + 400 + 300 + 256)   /* + MW race maps (266), + the add-on cars' files (196 MW) */
 
 typedef struct {
     volatile int checking;
@@ -28,6 +28,7 @@ int  xpp_any_dir(void);
 int  xpp_dir_fix(int c, char *dir);            /* 1 = holds the city's TRACKS (dir trimmed to the game folder) */
 int  xpp_dir_detect(int c, char *out, size_t cap);   /* from the installer's registry entry */
 int  xpp_city_done(int c);                     /* its files there: ready to send */
+int  xpp_cars_done(int c);                     /* World Expansion: Cars -- that game's car files there */
 void xpp_vita_stream(int c, char *out, size_t cap);   /* the stream's path on the Vita */
 long long xpp_stream_size(int c);              /* the stream's size (the manifest's) */
 /* 1 = every file of the picked games matches, 0 = some don't, -1 = no game picked */

@@ -227,6 +227,30 @@ static void xp_ls_screen_done(void) {
     Shop *fe = g_boot_fe ? g_boot_fe : g_ls_fe;
     if (fe) shop_loading_text(fe, NULL, NULL);   /* back to "LOADING" */
 }
+/* F8: World Expansion: Cars -- the cars converted once, on the boot that finds one missing
+   (first boot, new files, a converter version), on a worker behind the game's loading screen
+   with its percent (no screen of its own, no time left: user 11-24). A car still missing
+   later (Cars ticked on in Settings) converts on its first use (addcar.c car_dir). */
+static volatile float g_acp_frac;
+static volatile int g_acp_done, g_acp_bad;
+static void acp_progress(float f) { g_acp_frac = f; }
+static int acp_thread(void *ud) { (void)ud; g_acp_bad = addcar_prepare(acp_progress); g_acp_done = 1; return 0; }
+static void addcar_boot_prepare(void) {
+    if (!addcar_enabled() || !addcar_prepare_needed()) return;
+    Uint32 t0 = SDL_GetTicks();
+    g_acp_frac = 0.0f; g_acp_done = 0; g_acp_bad = 0;
+    SDL_Thread *t = SDL_CreateThread(acp_thread, "addcar", NULL);
+    if (!t) acp_thread(NULL);
+    while (!g_acp_done) {
+        char a[64];
+        snprintf(a, sizeof a, "%d%%  -  ONE TIME ONLY", (int)(g_acp_frac * 100.0f));
+        xp_ls_screen("PREPARING CARS", "CONVERTING THE CARS", a);
+        SDL_Delay(100);
+    }
+    if (t) SDL_WaitThread(t, NULL);
+    xp_ls_screen_done();
+    vita_mark("addcar: cars prepared in %u ms (%d failed)", (unsigned)(SDL_GetTicks() - t0), g_acp_bad);
+}
 /* the boot that deletes an older release's converted world data says so on the
    loading screen for 3 s (once: the files are gone after it) */
 static void old_data_notice(long long freed) {
@@ -17384,6 +17408,7 @@ int main(int argc, char **argv) {
             boot_frame();
         }
     }
+    addcar_boot_prepare();   /* F8: the add-on cars, once, on this loading screen */
     if (world2) {
         FILE *opt_out = fopen("ux0:data/NFSU2/notiles.txt", "r");
         if (opt_out) fclose(opt_out);

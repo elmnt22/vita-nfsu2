@@ -409,6 +409,14 @@ const unsigned char *addcar_global_pack(const char *car, long *len)
     return pk[g];
 }
 
+int addcar_prepare_needed(void)
+{
+    if (!g_n) return 0;
+    for (int i = 0; i < g_n; i++) if (!cache_ok(k_cars + g_idx[i])) return 1;
+    for (int g = CC_GAME_MW; g <= CC_GAME_CARBON; g++)
+        for (int i = 0; i < g_n; i++) if (k_cars[g_idx[i]].game == g) { if (!gt_ok(g)) return 1; break; }
+    return 0;
+}
 int addcar_prepare(void (*progress)(float frac))
 {
     int bad = 0;

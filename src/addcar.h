@@ -59,6 +59,8 @@ const unsigned char *addcar_global_pack(const char *car, long *len);
 /* converts every car whose cache is missing or older (progress 0..1 for the loading
    screen); returns how many failed. Also done on demand by the first load of a car. */
 int addcar_prepare(void (*progress)(float frac));
+/* F8: 1 = some car (or a game's shared materials) still has to be converted (addcar_prepare) */
+int addcar_prepare_needed(void);
 
 /* GLOBALB 0x34600 payload (8 filler bytes + 0x890 records) -> the same plus the add-on
    cars' records, malloc'd; NULL when there are none (the shop's own GLOBALB reader) */
