@@ -37,7 +37,7 @@ extern int vita_gfx_mode;
    values that select the shader's paths (vu_select). */
 #define VU_NAMES 64
 #define VU_VARIANTS 32
-#define VU_KEYS 28
+#define VU_KEYS 31
 typedef struct { GLuint prog; GLint to[VU_NAMES]; unsigned synced[VU_NAMES]; } VuVar;
 static GLuint vu_main;
 static GLint vu_from[VU_NAMES];
@@ -48,6 +48,8 @@ static VuVar vu_var[VU_VARIANTS];
 static int vu_nvar, vu_bound, vu_forced = -1;
 static int vu_reflect;   /* vita_set_reflect */
 static int vu_sky;       /* vita_set_sky */
+static int vu_noalpha = -1;   /* noalphafast.txt: keys 28-30 off */
+static int vu_dof, vu_blend_on;   /* DOF pass on; GL_BLEND as last set (vu_Enable / vu_Disable) */
 static int vu_nofast = -1;   /* ux0:data/NFSU2/nofast.txt: no keys 23-27 (fast paths), for A/B */
 static signed char vu_key_var[VU_KEYS];   /* key -> variant (0 = main program) */
 enum { VS_UVCHECK, VS_VISTA, VS_EMTEX, VS_UNLIT, VS_SPEC, VS_CLEARCOAT, VS_ENV, VS_FRESNEL,
@@ -199,6 +201,16 @@ void vu_select(void) {
             }
             else if (vu_key_var[19] > 0 && vita_gfx_mode != 2) v = vu_key_var[19];
         }
+        if (vu_noalpha < 0) {
+            SceUID fa = sceIoOpen("ux0:data/NFSU2/noalphafast.txt", SCE_O_RDONLY, 0);
+            vu_noalpha = fa >= 0;
+            if (fa >= 0) sceIoClose(fa);
+        }
+        /* blending off: the same path without the alpha arithmetic (keys 28-30) */
+        if (!vu_blend_on && !vu_noalpha && !vu_nofast) {
+            int k2 = v == vu_key_var[24] ? 28 : v == vu_key_var[25] ? 29 : v == vu_key_var[23] ? 30 : -1;
+            if (k2 >= 0 && vu_key_var[k2] > 0 && v > 0) v = vu_key_var[k2];
+        }
         vu_bind(v); vu_dof_sync(); return;
     }
     int key;
@@ -301,7 +313,7 @@ void vu_GetUniformfv(GLuint prog, GLint loc, GLfloat *out) {
    depth to the frame's alpha (uDofW 1) and blended draws leave the alpha
    alone (the original's "nodepth" effects), so the colour mask's alpha bit is
    off whenever blending is on. The caller's own mask is kept and reported. */
-static int vu_dof, vu_blend_on;
+/* vu_dof, vu_blend_on: declared at the top */
 static GLboolean vu_cmask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
 static void vu_apply_mask(void) {
     glColorMask(vu_cmask[0], vu_cmask[1], vu_cmask[2], vu_cmask[3] && !(vu_dof && vu_blend_on));

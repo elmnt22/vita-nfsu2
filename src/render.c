@@ -1037,6 +1037,40 @@ static const char *FS_WORLD_REFL_FAST =
     "  vec3 lit=clamp(t.rgb*vCol.rgb+texture2DProj(uReflTex,vRefl).rgb*(t.a*vCol.a),0.0,1.0);\n"
     "  gl_FragColor=vec4(mix(uFogColor,lit,vFog.x),mix(uAlpha*mix(1.0,t.a,uTextureAlpha),vFog.y,uDofW));\n"
     "}\n";
+/* Keys 28-30: keys 24, 25 and 23 for draws with blending off. The scene's
+   alpha is read only by the DOF composite (as depth, uDofW 1) and the opt-in
+   vtlift.txt; no blend reads the destination alpha. These write the DOF
+   depth always: the same pixels on DOF frames, an unread alpha otherwise,
+   and the alpha arithmetic leaves the pixel. noalphafast.txt: off. */
+static const char *FS_WORLD_FAST_OPQ =
+    GLSL_HEADER
+    "varying vec2 vUV; varying vec3 vCol; varying vec2 vFog;\n"
+    "uniform sampler2D uTex;\n"
+    "uniform vec3 uFogColor;\n"
+    "void main(){\n"
+    "  vec3 lit=clamp(texture2D(uTex,vUV).rgb*vCol,0.0,1.0);\n"
+    "  gl_FragColor=vec4(mix(uFogColor,lit,vFog.x),vFog.y);\n"
+    "}\n";
+static const char *FS_WORLD_REFL_FAST_OPQ =
+    GLSL_HEADER
+    "varying vec2 vUV; varying vec4 vCol; varying vec2 vFog; varying vec3 vRefl;\n"
+    "uniform sampler2D uTex; uniform sampler2D uReflTex;\n"
+    "uniform vec3 uFogColor;\n"
+    "void main(){\n"
+    "  vec4 t=texture2D(uTex,vUV);\n"
+    "  vec3 lit=clamp(t.rgb*vCol.rgb+texture2DProj(uReflTex,vRefl).rgb*(t.a*vCol.a),0.0,1.0);\n"
+    "  gl_FragColor=vec4(mix(uFogColor,lit,vFog.x),vFog.y);\n"
+    "}\n";
+static const char *FS_SKY_OPAQUE_OPQ =
+    GLSL_HEADER
+    "varying vec2 vUV; varying float vDepth;\n"
+    "uniform sampler2D uTex;\n"
+    "uniform float uFogDensity, uFogK, uFogFloor;\n"
+    "uniform vec3 uColor, uFogColor;\n"
+    "void main(){\n"
+    "  float fog=clamp(1.0-vDepth*uFogDensity+uFogK,uFogFloor,1.0);\n"
+    "  gl_FragColor=vec4(mix(uFogColor,texture2D(uTex,vUV).rgb*uColor,fog),clamp(vDepth*0.0009765625,0.0,1.0));\n"
+    "}\n";
 
 /* Specialised variants of the main fragment program (PS Vita). The main FS
    steers every path (paint, glass, lamps, sprites, HUD) with uniforms, and
@@ -1127,15 +1161,18 @@ static void variant_fs(int key, char *s, size_t cap) {
 static void render_main_variants(void) {
     Uint64 t0 = SDL_GetPerformanceCounter();
     int made = 0;
-    for (int key = 0; key < 28; key++) {
+    for (int key = 0; key < 31; key++) {
         static char fs[4096];
-        if (key >= 23 && key <= 25) {   /* sky dome, world.fx fast path, wet road fast path */
+        if ((key >= 23 && key <= 25) || key >= 28) {   /* sky dome, world.fx / wet road fast paths; 28-30 without alpha */
             GLuint p = key == 23 ? program_cached(VS, FS_SKY_OPAQUE)
                      : key == 24 ? program_cached(VS_WORLD_FAST, FS_WORLD_FAST)
-                                 : program_cached(VS_WORLD_REFL_FAST, FS_WORLD_REFL_FAST);
+                     : key == 25 ? program_cached(VS_WORLD_REFL_FAST, FS_WORLD_REFL_FAST)
+                     : key == 28 ? program_cached(VS_WORLD_FAST, FS_WORLD_FAST_OPQ)
+                     : key == 29 ? program_cached(VS_WORLD_REFL_FAST, FS_WORLD_REFL_FAST_OPQ)
+                                 : program_cached(VS, FS_SKY_OPAQUE_OPQ);
             GLint ok = 0; glGetProgramiv(p, GL_LINK_STATUS, &ok);
             if (!ok) { printf("shader variant %d: link failed, stays on the main program\n", key); continue; }
-            if (key == 25) {   /* the reflection's own sampler unit, set once */
+            if (key == 25 || key == 29) {   /* the reflection's own sampler unit, set once */
                 GLint cur = 0; glGetIntegerv(GL_CURRENT_PROGRAM, &cur);
                 glUseProgram(p);
                 glUniform1i(glGetUniformLocation(p, "uReflTex"), RENDER_REFL_UNIT);
@@ -1178,7 +1215,7 @@ static void render_main_variants(void) {
         vita_add_variant(p, key, g_variant_names, (int)(sizeof g_variant_names / sizeof *g_variant_names));
         made++;
     }
-    printf("shader variants: %d of 28 built in %.0f ms\n", made,
+    printf("shader variants: %d of 31 built in %.0f ms\n", made,
            (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)SDL_GetPerformanceFrequency());
 }
 
