@@ -65,6 +65,7 @@ int airace_traffic_types(int region, int n, AiRng *rng, int *out);
 
 /* 0x4fe970: n distinct racer names (n <= 53) */
 void airace_names(AiRng *rng, const char **out, int n);
+void airace_set_city_game(int game);   /* F6: 1 MW / 2 Carbon city race: its add-on cars race there; 0 none */
 
 /* 0x53ee90 + 0x532010: n quick race opponents for the player's car type
    and built record (its parts in pp), difficulty 0..2, the AI tuning blob

@@ -7258,9 +7258,14 @@ static int rt_start_ai(const char *routes_path, const char *paths_path, const ch
    (0x4fe9f0: the track record's count at the traffic level, 16 at most),
    made once and then only teleported (0x42f910). No racers here: the
    random encounter cars (0x53f000) are not ported yet. */
+/* F6: a routes region's game for the AI's add-on cars: L2RA Rockport = MW, L5RA Palmont = Carbon */
+static int reg_city_game(const char *reg) {
+    return !reg ? 0 : !strcmp(reg, "L2RA") ? CC_GAME_MW : !strcmp(reg, "L5RA") ? CC_GAME_CARBON : 0;
+}
 static int rt_roam_start(const char *troot, const char *dataroot, const char *carname,
                          const float pos[3], float heading, int bey, const N2Scene *scene, const char *track)
 {
+    airace_set_city_game(xpcity_is_city(track) ? reg_city_game(xpcity_region(track)) : 0);
     /* an expansion city (xpcity.h): its road net is TRACKS/ROUTES<region>/RoutesFreeRoam.bin, made from
        its own (MW: L2RA.BUN 0x3b800 RN* tables) by xpcity; no Paths zones, so a city density zone is
        borrowed as for the World Expansion */
@@ -7398,6 +7403,7 @@ static int rt_race_setup(const char *troot, const char *dataroot, const char *ca
     snprintf(g_rt.troot, sizeof g_rt.troot, "%s", troot);
     snprintf(g_rt.dataroot, sizeof g_rt.dataroot, "%s", dataroot);
     snprintf(g_rt.reg, sizeof g_rt.reg, "%s", e->reg);
+    airace_set_city_game(reg_city_game(e->reg));
     g_rt.ev = e->id; g_rt.circuit = e->circuit;
     wa_start(g_rt.ev, g_rt_reverse);   /* StartWorldAnimations 0x43a880: race filter, FwdRevTrack (0x89e7a4) */
     AiRng rng = { (unsigned)SDL_GetTicks() * 2654435761u + 1u };

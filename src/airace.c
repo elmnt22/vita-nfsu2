@@ -2,6 +2,7 @@
  * Addresses in comments are SPEED2.EXE v1.2. */
 #include "airace.h"
 #include "beyond.h"
+#include "addcar.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -194,12 +195,18 @@ static float stock_level(int type)
 /* 0x4feaf0 (no override slots, no race record, any type allowed): the
    list shuffled, then the first car whose stock level is within tol of
    the player's, tol 0.06 then doubling every pass */
+/* F6 (World Expansion: Cars): the race's own game (1 MW = Rockport, 2 Carbon = Palmont, 0 Bayview / Beyond):
+   its add-on cars join the racer list there, and only there */
+static int g_city_game;
+void airace_set_city_game(int game) { g_city_game = game; }
 static int pick_car(AiRng *rng, int suv, float player_level)
 {
     const signed char *list = CARS_US; int n = 26;
     if (suv) { list = CARS_SUV; n = 3; }
-    int order[26];
+    int order[26 + ADDCAR_MAX];
     for (int i = 0; i < n; i++) order[i] = list[i];
+    for (int a = 0; !suv && g_city_game && a < addcar_count() && n < 26 + ADDCAR_MAX; a++)
+        if (addcar_game(a) == g_city_game && ADDCAR_RETAIL_TYPES + a < g_ntypes) order[n++] = ADDCAR_RETAIL_TYPES + a;
     for (int i = 0; i < n; i++) {
         int j = airng_int(rng, n), t = order[i];
         order[i] = order[j]; order[j] = t;

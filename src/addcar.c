@@ -133,6 +133,7 @@ int addcar_index(const char *name)
     for (int i = 0; i < g_n; i++) if (!strcmp(k_cars[g_idx[i]].name, name)) return i;
     return -1;
 }
+int addcar_game(int i) { return i >= 0 && i < g_n ? k_cars[g_idx[i]].game : 0; }
 int addcar_is_type(int type) { return type >= ADDCAR_RETAIL_TYPES && type < ADDCAR_RETAIL_TYPES + g_n; }
 
 /* ---- conversion into the cache ---- */
