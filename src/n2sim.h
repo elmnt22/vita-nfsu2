@@ -150,6 +150,14 @@ extern float (*n2sim_rain_at)(float x, float y);
    comes from the ground under the wheels (0x5f5010). */
 #define N2_MOVER_FAR     4
 void n2sim_set_mover(N2Sim *s, int mover);
+/* World Expansion cars (H3): the car's own game's simulation (msim.c: MW, Carbon deltas)
+   runs the car on the physics mover instead of the UG2 model; walls, car contacts,
+   resets and the other movers stay n2sim's. levels = MW upgrade levels per
+   Physics::Upgrades type (NULL = stock), ride_raise = its ecar RideHeight (m, the body
+   drawn that much higher). Returns 0 when msim has no specs for the car. Call after
+   n2sim_create and again whenever the levels change. */
+int  n2sim_use_msim(N2Sim *s, const char *car, const int levels[7], float ride_raise);
+int  n2sim_is_msim(const N2Sim *s);
 /* 0x5918a0 + 0x591690: a new path for mover 4 -- the driver's plan points
    (already respaced, 0x405120), its length (plan +0x1c4), the driver's
    target speed and its second value (vt+0x74 / vt+0x78: +0x230 / +0x234)

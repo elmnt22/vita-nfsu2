@@ -6,6 +6,7 @@
  * marked where they hook in. */
 #include "n2sim.h"
 #include "wcoll.h"
+#include "msim.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -460,7 +461,17 @@ struct N2Sim {
     int   dyno;
     int   dyno_state;   /* RacingCar +0x1e0 (DynoManager) +4, the run's state 1..4 */
     float dy_spot[3], dy_pos[3], dy_vel[3];
+    /* World Expansion cars (n2sim_use_msim): the car's own game's simulation on the
+       physics mover, its ModelOffset (body frame), ecar RideHeight (m), the rest
+       compression per wheel (FL FR RR RL), the AI's full lock (rad), wheel spin */
+    MsimCar *ms;
+    float ms_mo[3], ms_ride, ms_crest[4], ms_maxsteer, ms_spin[4];
+    int   ms_live, ms_qchecked, ms_qconj;
+    float ms_out[16 + 6];              /* the body as ms_sync_out left it (pos in [12..14], v, w) */
+    int   ms_ai;                       /* the last controls came from n2sim_controls (a driver), not the pad */
 };
+#define MS_W(i) ((i) == 2 ? 3 : (i) == 3 ? 2 : (i))   /* FL FR RR RL -> msim FL FR RL RR */
+static void ms_place(N2Sim *s);
 
 #define PF(o) (s->P[(o)/4])            /* float at P+o */
 
@@ -2867,6 +2878,11 @@ int n2sim_mover(const N2Sim *s) { return s->mover; }
    +0x19c), for the gear the car is in */
 void n2sim_gear_band(const N2Sim *s, float *lo, float *hi)
 {
+    if (s->ms && s->mover == N2_MOVER_PHYSICS) {
+        int g = msim_GetGear(s->ms);
+        *lo = msim_GetShiftPoint(s->ms, g, g - 1); *hi = msim_GetShiftPoint(s->ms, g, g + 1);
+        return;
+    }
     if (s->mover == N2_MOVER_MELLO || s->mover == N2_MOVER_NIS) {
         int g = s->m.gear < 0 ? 0 : s->m.gear > 9 ? 9 : s->m.gear;
         *lo = s->m.down[g]; *hi = s->m.up[g];
@@ -2880,11 +2896,13 @@ void n2sim_gear_band(const N2Sim *s, float *lo, float *hi)
 float n2sim_gear_up(const N2Sim *s, int g)
 {
     g = g < 0 ? 0 : g > 9 ? 9 : g;
+    if (s->ms && s->mover == N2_MOVER_PHYSICS) return msim_GetShiftPoint(s->ms, g, g + 1);
     return s->mover == N2_MOVER_MELLO || s->mover == N2_MOVER_NIS ? s->m.up[g] : s->d.up[g];
 }
 
 void n2sim_controls(N2Sim *s, const N2Controls *c)
 {
+    s->ms_ai = 1;
     s->in_dt = s->in_dt > 0 ? s->in_dt : 1.0f / 60.0f;
     s->steer_u16 = c->steer;
     s->eff.throttle = c->throttle; s->eff.brake = c->brake; s->eff.handbrake = c->handbrake;
@@ -2932,8 +2950,16 @@ float n2sim_shift_win(const N2Sim *s, int gear)                             /* 0
     int k = s->d.klass < 0 ? 0 : s->d.klass > 3 ? 3 : s->d.klass;
     return SHIFT_WIN[k][gear] * s->d.win;
 }
-int n2sim_shifting(const N2Sim *s) { return s->d.shifting != 0; }
-int n2sim_shift_up(const N2Sim *s) { return s->d.shifting != 0 && s->d.target > s->d.gear; }
+int n2sim_shifting(const N2Sim *s)
+{
+    if (s->ms && s->mover == N2_MOVER_PHYSICS) return msim_IsGearChanging(s->ms);
+    return s->d.shifting != 0;
+}
+int n2sim_shift_up(const N2Sim *s)
+{
+    if (s->ms && s->mover == N2_MOVER_PHYSICS) return msim_IsGearChanging(s->ms) && msim_GetLastShiftDir(s->ms) > 0;
+    return s->d.shifting != 0 && s->d.target > s->d.gear;
+}
 int n2sim_shift_cut(const N2Sim *s) { return 0.0f < s->d.shift_t; }
 void n2sim_set_race(N2Sim *s, int driftlike, int ai, int difficulty)
 {
@@ -2992,8 +3018,8 @@ float n2sim_accel_rating(const N2Sim *s)
     return sum;
 }
 float n2sim_param(const N2Sim *s, int off) { return s->P[off / 4]; }
-float n2sim_brake(const N2Sim *s) { return s->eff.brake; }   /* controller +0x214 (0x5eb8f0) */
-void n2sim_destroy(N2Sim *s) { free(s); }
+float n2sim_brake(const N2Sim *s) { return s->ms && s->mover == N2_MOVER_PHYSICS && s->human ? s->ms->ctl_brake : s->eff.brake; }   /* controller +0x214 (0x5eb8f0) */
+void n2sim_destroy(N2Sim *s) { if (s) free(s->ms); free(s); }
 #ifdef N2SIM_DEBUG
 #include <stdio.h>
 void n2sim_debug(const N2Sim *s)
@@ -3209,6 +3235,7 @@ static void low_gear(N2Sim *s)
 
 void n2sim_input(N2Sim *s, const N2Input *in)
 {
+    s->ms_ai = 0;
     static const float NGAS[12] = { 0,0, 0.575f,0.437f, 0.797f,0.62f, 0.894f,0.746f, 0.95f,0.866f, 1,1 }; /* 0x7ea004 */
     Drive *d = &s->d;
     float dt = s->in_dt > 0 ? s->in_dt : 1.0f / 60.0f;
@@ -3369,6 +3396,7 @@ void n2sim_reset(N2Sim *s, const float pos[3], float heading)
         for (int i = 0; i < 4; i++) s->m.compv[i] = 0;
         nis_enter(s);
     }
+    if (s->ms) ms_place(s);
 }
 
 /* Car::ResetDampenMode 0x5fc050 (each Car::Move): crash mode ends after
@@ -3473,6 +3501,335 @@ void n2sim_hyd_counts(const N2Sim *s, int *bounced, int *moving)
 static float g_time_scale = 1.0f;                                      /* World +0x108 */
 void  n2sim_set_time_scale(float scale) { g_time_scale = scale > 0 ? scale : 1.0f; }
 float n2sim_time_scale(void) { return g_time_scale; }
+/* ---- World Expansion cars: the car's own game's simulation (H3) ------------
+   An add-on car on the physics mover is driven by msim.c (MW's RigidBody +
+   SuspensionRacer + EngineRacer, Carbon's deltas) instead of the UG2 model.
+   Everything around it stays n2sim's: the rigid body Body b is the shared
+   state, so walls and car contacts (carcoll.c through n2sim_body_pose /
+   _impulse / _set_velocity), resets and the other movers (Mellovator, NIS,
+   far, traffic) work unchanged. Each frame the body goes into msim, msim
+   steps once (MW runs 1/60 s ticks), and the result comes back.
+   Frames: UG2 world x, y, z up, body rows forward / left / up; MW world
+   X, Y up, Z, body rows right / up / forward. X = -y, Y = z, Z = x is a
+   mirror, so angular velocities change sign through it.
+   The MW rigid body's origin is the car's root collision Bounds pivot; the
+   model (render) origin is that minus the ModelOffset (VehicleRenderConn::
+   OnLoaded: x = pivot.z, y = -pivot.x, z = pivot.y in the render frame,
+   which is UG2's body frame). b->pos stays the record's centre of mass
+   (model origin + com), so the collision code finds the body where it was. */
+static void u2m(float o[3], const float v[3]) { float x = v[0], y = v[1], z = v[2]; o[0] = -y; o[1] = z; o[2] = x; }
+static void m2u(float o[3], const float v[3]) { float X = v[0], Y = v[1], Z = v[2]; o[0] = Z; o[1] = -X; o[2] = Y; }
+static void ms_rows_m(const float *R, float m[3][3])        /* UG2 body rows -> MW right / up / forward */
+{
+    float l[3] = { -R[4], -R[5], -R[6] };
+    u2m(m[0], l); u2m(m[1], R + 8); u2m(m[2], R);
+}
+static void ms_quat(const float m[3][3], float q[4])        /* row-vector rotation -> x y z w */
+{
+    float t = m[0][0] + m[1][1] + m[2][2];
+    if (t > 0) {
+        float r = sqrtf(t + 1.0f) * 2.0f;
+        q[3] = 0.25f * r; q[0] = (m[1][2] - m[2][1]) / r; q[1] = (m[2][0] - m[0][2]) / r; q[2] = (m[0][1] - m[1][0]) / r;
+    } else if (m[0][0] > m[1][1] && m[0][0] > m[2][2]) {
+        float r = sqrtf(1.0f + m[0][0] - m[1][1] - m[2][2]) * 2.0f;
+        q[3] = (m[1][2] - m[2][1]) / r; q[0] = 0.25f * r; q[1] = (m[1][0] + m[0][1]) / r; q[2] = (m[2][0] + m[0][2]) / r;
+    } else if (m[1][1] > m[2][2]) {
+        float r = sqrtf(1.0f + m[1][1] - m[0][0] - m[2][2]) * 2.0f;
+        q[3] = (m[2][0] - m[0][2]) / r; q[0] = (m[1][0] + m[0][1]) / r; q[1] = 0.25f * r; q[2] = (m[2][1] + m[1][2]) / r;
+    } else {
+        float r = sqrtf(1.0f + m[2][2] - m[0][0] - m[1][1]) * 2.0f;
+        q[3] = (m[0][1] - m[1][0]) / r; q[0] = (m[2][0] + m[0][2]) / r; q[1] = (m[2][1] + m[1][2]) / r; q[2] = 0.25f * r;
+    }
+}
+/* the quaternion msim turns into m (its QuaternionToMatrix4 convention is
+   checked once against ms_quat's: the conjugate when they disagree) */
+static void ms_set_orient(N2Sim *s, const float m[3][3])
+{
+    float q[4];
+    ms_quat(m, q);
+    if (s->ms_qconj) { q[0] = -q[0]; q[1] = -q[1]; q[2] = -q[2]; }
+    msim_set_orientation(s->ms, q);
+    if (!s->ms_qchecked) {
+        s->ms_qchecked = 1;
+        float e = 0;
+        for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) e += fabsf(s->ms->mat[r][c] - m[r][c]);
+        if (e > 1e-3f) {
+            s->ms_qconj = 1;
+            q[0] = -q[0]; q[1] = -q[1]; q[2] = -q[2];
+            msim_set_orientation(s->ms, q);
+        }
+    }
+}
+static int ms_ground(void *user, const float p[3], float *h, float n[3], MsimSurface *surf)
+{
+    N2Sim *s = (N2Sim *)user;
+    float u[3], z, nn[3]; int sf = 0;
+    m2u(u, p);
+    if (!s->ground || !s->ground(s->user, u[0], u[1], u[2] + 0.5f, &z, nn, &sf)) return 0;
+    *h = z; u2m(n, nn);
+    if (sf < 0 || sf >= WCOLL_NSURF) sf = 0;
+    /* the retail surface as the MW one it is (asphalt unless grass / dirt / gravel /
+       cobbles); the key keeps the UG2 index in its low 5 bits for the car state */
+    const MsimSurfaceDef *d = msim_find_surface(sf == 15 ? "grass" : sf == 8 ? "dirt" : sf == 9 ? "gravel" :
+                                                sf == 11 ? "cobble" : sf == 16 ? "concrete" : "asphalt");
+    if (d) {
+        surf->key = (d->key & ~31u) | (unsigned)sf;
+        surf->rolling_resistance = d->rolling_resistance; surf->drive_grip = d->drive_grip;
+        surf->lateral_grip = d->lateral_grip; surf->stick = d->stick;
+    } else {
+        surf->key = 0x19db2f00u | (unsigned)sf; surf->rolling_resistance = surf->drive_grip = surf->lateral_grip = 1; surf->stick = 0;
+    }
+    return 1;
+}
+/* MW mass and inertia on the shared body (tonnes, tonne m^2), so contacts
+   push the car as heavy as it is in its own game */
+static void ms_body_mass(N2Sim *s)
+{
+    Body *b = &s->b; const MsimCar *c = s->ms;
+    b->mass = c->mass * 0.001f; b->invmass = 1.0f / b->mass;
+    ident(b->Iinv);
+    b->Iinv[0] = 1000.0f / c->inertia[2]; b->Iinv[5] = 1000.0f / c->inertia[0]; b->Iinv[10] = 1000.0f / c->inertia[1];
+    memcpy(b->Iinv2, b->Iinv, sizeof b->Iinv2);
+    b->yawI_on = 0;
+}
+/* the MW rigid body's origin (UG2 world) from the shared body */
+static void ms_rb_pos(const N2Sim *s, float P[3])
+{
+    const Body *b = &s->b; float c[3], o[3];
+    vmul(c, b->com, b->R); vmul(o, s->ms_mo, b->R);
+    for (int i = 0; i < 3; i++) P[i] = b->pos[i] - c[i] + o[i];
+}
+/* what the shared body was when msim last wrote it: only a change since (a wall,
+   a car contact, a teleport) goes back into msim, so its own state is not
+   rounded through the frame change every tick */
+static void ms_mark(N2Sim *s)
+{
+    const Body *b = &s->b;
+    memcpy(s->ms_out, b->R, 48); memcpy(s->ms_out + 12, b->pos, 12);
+    memcpy(s->ms_out + 16, b->v, 12); memcpy(s->ms_out + 19, b->w, 12);
+}
+static int ms_moved(const N2Sim *s)
+{
+    const Body *b = &s->b;
+    return memcmp(s->ms_out, b->R, 48) || memcmp(s->ms_out + 12, b->pos, 12) ||
+           memcmp(s->ms_out + 16, b->v, 12) || memcmp(s->ms_out + 19, b->w, 12);
+}
+static void ms_sync_in(N2Sim *s)
+{
+    Body *b = &s->b; MsimCar *c = s->ms;
+    float P[3], pm[3], m[3][3], r[3], wr[3], v[3], lin[3], ang[3];
+    ms_rb_pos(s, P);
+    u2m(pm, P); msim_set_position(c, pm);
+    ms_rows_m(b->R, m); ms_set_orient(s, m);
+    for (int i = 0; i < 3; i++) r[i] = P[i] - b->pos[i];
+    cross(wr, b->w, r);
+    for (int i = 0; i < 3; i++) v[i] = b->v[i] + wr[i];
+    u2m(lin, v); u2m(ang, b->w);
+    ang[0] = -ang[0]; ang[1] = -ang[1]; ang[2] = -ang[2];
+    msim_set_velocity(c, lin, ang);
+}
+static void ms_sync_out(N2Sim *s)
+{
+    Body *b = &s->b; const MsimCar *c = s->ms;
+    float P[3], f[3], l[3], u[3], lin[3], w[3], o[3], cm[3], r[3], wr[3];
+    m2u(P, c->pos);
+    m2u(f, c->mat[2]); m2u(l, c->mat[0]); m2u(u, c->mat[1]);
+    l[0] = -l[0]; l[1] = -l[1]; l[2] = -l[2];
+    ident(b->R);
+    memcpy(b->R, f, 12); memcpy(b->R + 4, l, 12); memcpy(b->R + 8, u, 12);
+    vmul(o, s->ms_mo, b->R); vmul(cm, b->com, b->R);
+    for (int i = 0; i < 3; i++) b->pos[i] = P[i] - o[i] + cm[i];
+    m2u(lin, c->lin_vel); m2u(w, c->ang_vel);
+    w[0] = -w[0]; w[1] = -w[1]; w[2] = -w[2];
+    for (int i = 0; i < 3; i++) r[i] = b->pos[i] - P[i];
+    cross(wr, w, r);
+    for (int i = 0; i < 3; i++) { b->v[i] = lin[i] + wr[i]; b->w[i] = w[i]; b->p[i] = b->mass * b->v[i]; }
+    {   /* L so that body_post's w = L * (R^T Iinv R) gives w back */
+        float rt[16], t[16], ti[16];
+        transpose4(rt, b->R); mmul4013(t, b->Iinv, b->R); mmul4013(t, rt, t);
+        inv3(ti, t); xf441R(b->L, w, ti);
+    }
+    memset(b->F, 0, 12); memset(b->T, 0, 12);
+    memcpy(b->world, b->R, 64);
+    b->world[12] = b->pos[0]; b->world[13] = b->pos[1]; b->world[14] = b->pos[2]; b->world[15] = 1;
+    ms_mark(s);
+}
+/* msim's car at the shared body's pose, at rest on its wheels */
+static void ms_place(N2Sim *s)
+{
+    float P[3], pm[3], m[3][3], q[4];
+    ms_body_mass(s);
+    ms_rb_pos(s, P); u2m(pm, P);
+    ms_rows_m(s->b.R, m); ms_quat(m, q);
+    if (s->ms_qconj) { q[0] = -q[0]; q[1] = -q[1]; q[2] = -q[2]; }
+    msim_reset(s->ms, pm, q);
+    ms_set_orient(s, m);
+    for (int i = 0; i < 4; i++) s->ms_spin[i] = 0;
+    s->ms_live = 1;
+}
+static void ms_frame(N2Sim *s, float dt)
+{
+    MsimCar *c = s->ms; Body *b = &s->b;
+    if (!s->ms_live) {      /* back from another mover: carry the body over */
+        float v[3] = { b->v[0], b->v[1], b->v[2] }, w[3] = { b->w[0], b->w[1], b->w[2] };
+        ms_place(s);
+        for (int i = 0; i < 3; i++) { b->v[i] = v[i]; b->w[i] = w[i]; }
+        ms_sync_in(s);
+    }
+    ms_body_mass(s);
+    /* the controls: the player's raw pad (MW's InputPlayer and steering do the
+       rest), an AI driver's pedals and wheel angle (MW's AI path) */
+    if (!s->ms_ai && !s->in.steer_ai) {
+        c->player_steering = 1; c->is_player = s->human;
+        msim_set_input(c, s->in.throttle, s->in.brake, s->in.handbrake, -s->in.steer, s->in.nitrous,
+                       s->in.shift > 0, s->in.shift < 0, !(s->in.manual == 1 || s->in.manual == 3));
+        c->staging = s->held;
+    } else if (!s->ms_ai) {      /* the drag driver steers, the pad gives the pedals and gears */
+        float sa = (float)s->steer_u16 * U16RAD;
+        if (sa > PI_F) sa -= 2 * PI_F;
+        float mx = s->ms_maxsteer > 0 ? s->ms_maxsteer : 0.5f, st = -sa / mx;
+        c->player_steering = 0; c->is_player = s->human;
+        msim_set_input(c, s->in.throttle, s->in.brake, s->in.handbrake, st < -1 ? -1 : st > 1 ? 1 : st,
+                       s->in.nitrous, s->in.shift > 0, s->in.shift < 0, !(s->in.manual == 1 || s->in.manual == 3));
+        c->staging = s->held;
+    } else {
+        float sa = (float)s->steer_u16 * U16RAD;
+        if (sa > PI_F) sa -= 2 * PI_F;
+        float mx = s->ms_maxsteer > 0 ? s->ms_maxsteer : 0.5f, st = -sa / mx;
+        c->player_steering = 0; c->is_player = s->human;
+        msim_set_input(c, s->eff.throttle, s->eff.brake, s->eff.handbrake, st < -1 ? -1 : st > 1 ? 1 : st,
+                       0, 0, 0, 1);
+        c->staging = 0;
+    }
+    if (s->hit_time == s->time && s->time > 0) c->had_collision = 1;
+    int moved = ms_moved(s);
+    if (moved) ms_sync_in(s);
+    msim_step(c, dt);              /* carcoll re-runs a car for part of a tick after a contact */
+#ifdef OPENUG2_SIM_PRE_H
+    {   /* test aid (simulator): OPENUG2_MSTRACE logs the player's msim state twice a second */
+        static int on = -1;
+        if (on < 0) on = getenv("OPENUG2_MSTRACE") != NULL;
+        int half = (int)((s->time + dt) * 2.0f) != (int)(s->time * 2.0f);
+        if (on && !s->human && half)
+            printf("mstrace ai %p t %.2f su %d st %+.3f wsteer %+.4f g %.2f b %.2f | gear %d v %.2f %.2f %.2f w %+.3f pos %.1f %.1f\n",
+                   (void *)s, s->time, s->ms_ai, c->ctl_steer, msim_GetWheelSteer(c, 0), c->ctl_gas, c->ctl_brake,
+                   msim_GetGear(c), c->lin_vel[0], c->lin_vel[1], c->lin_vel[2], c->ang_vel[1], s->b.pos[0], s->b.pos[1]);
+        if (on && s->human && half)
+            printf("mstrace t %.2f moved %d ai %d steerai %d in g %.2f b %.2f hb %.2f st %+.2f held %d | gear %d rpm %.0f v %.2f %.2f %.2f w %+.3f ground %d comp %.3f %.3f %.3f %.3f\n",
+                   s->time, moved, s->ms_ai, s->in.steer_ai, c->ctl_gas, c->ctl_brake, s->in.handbrake, s->in.steer, s->held,
+                   msim_GetGear(c), msim_GetRPM(c), c->lin_vel[0], c->lin_vel[1], c->lin_vel[2], c->ang_vel[1], c->num_on_ground,
+                   msim_GetCompression(c, 0), msim_GetCompression(c, 1), msim_GetCompression(c, 2), msim_GetCompression(c, 3));
+    }
+#endif
+    ms_sync_out(s);
+    s->time += dt; s->h = dt;
+    /* publish the car state the rest of the game reads (0x5a5540's fields) */
+    s->cs_absv = len3xzy(b->v);
+    s->cs_speed = (b->v[2]*b->R[2] + b->v[1]*b->R[1]) + b->v[0]*b->R[0];
+    int nw = 0;
+    for (int i = 0; i < 4; i++) {
+        const MsimTire *t = &c->tire[MS_W(i)];
+        int on = msim_IsWheelOnGround(c, MS_W(i));
+        s->cs_contact[i] = s->wh[i].contact = on;
+        s->cs_surf[i] = s->wh[i].surf = (int)(t->surface.key & 31u);
+        nw += on != 0;
+        s->ms_spin[i] += msim_GetWheelAngularVelocity(c, MS_W(i)) * dt;
+    }
+    s->cs_wheels = nw;
+    s->cs_head = fast_atan(b->R[0], b->R[1]);
+    for (int i = 0; i < 3; i++) { s->cs_v[i] = b->v[i]; s->cs_w[i] = b->w[i]; }
+    s->cs_yawacc = (b->w[2] - s->cs_wz_prev) / (dt > 1e-4f ? dt : 1e-4f);
+    s->cs_wz_prev = b->w[2];
+    s->cs_tach = msim_GetRPM(c);
+    s->vtop = msim_GetMaxSpeedometer(c);
+    /* MovementDousingAndRoofReset: on its roof / side at rest, a reset */
+    if (rest_check_c(s, s->rest, c->ctl_gas, msim_GetGear(c)) == 2) roof_reset(s, &s->rest_t);
+    else s->rest_t = 0;
+}
+static void ms_state(const N2Sim *s, N2State *o)
+{
+    const MsimCar *c = s->ms; const Body *b = &s->b;
+    for (int i = 0; i < 3; i++) o->pos[i] += b->R[8+i] * s->ms_ride;   /* ecar RideHeight lifts the body */
+    o->rpm = o->rpm_tach = msim_GetRPM(c);
+    o->throttle = c->ctl_gas;
+    o->nos_on = msim_IsNOSEngaged(c);
+    o->nos_frac = msim_HasNOS(c) ? msim_GetNOSCapacity(c) : 0;
+    o->nos_cap = msim_HasNOS(c) ? c->s.nos.nos_capacity : 0;
+    o->gear = msim_GetGear(c); o->gears = msim_GetTopGear(c) - 1;
+    o->engaged = !msim_IsGearChanging(c);
+    o->vtop = msim_GetMaxSpeedometer(c);
+    o->bottom = 0;
+    for (int i = 0; i < 4; i++) {
+        int k = MS_W(i);
+        const MsimTire *t = &c->tire[k];
+        const float *wr = s->P + (0x10 + 0x30 * i) / 4;
+        float comp = msim_GetCompression(c, k) - s->ms_crest[i];
+        float sa = -msim_GetWheelSteer(c, k) * 2.0f * PI_F, cs = cosf(sa), sn = sinf(sa);
+        float l[3] = { wr[0] - b->com[0], wr[1] - b->com[1], wr[2] - b->com[2] + comp }, r[3], v[3];
+        vmul(r, l, b->R);
+        cross(v, b->w, r);
+        for (int j = 0; j < 3; j++) v[j] += b->v[j];
+        float *M = o->wheel_mat[i];
+        for (int j = 0; j < 3; j++) {
+            M[j] = cs * b->R[j] + sn * b->R[4 + j];
+            M[4 + j] = -sn * b->R[j] + cs * b->R[4 + j];
+            M[8 + j] = b->R[8 + j];
+        }
+        M[3] = M[7] = M[11] = 0; M[15] = 1;
+        o->wheel_spin[i] = s->ms_spin[i];
+        o->wheel_w[i] = msim_GetWheelAngularVelocity(c, k);
+        o->wheel_steer[i] = sa;
+        o->wheel_comp[i] = comp;
+        o->wheel_load[i] = msim_GetWheelLoad(c, k) * 0.001f;
+        o->wheel_contact[i] = msim_IsWheelOnGround(c, k);
+        o->wheel_surface[i] = (int)(t->surface.key & 31u);
+        for (int j = 0; j < 3; j++) {
+            o->wheel_pos[i][j] = b->pos[j] + r[j] + b->R[8+j] * s->ms_ride;
+            o->wheel_cpt[i][j] = o->wheel_pos[i][j] - b->R[8+j] * wr[4];
+            M[12 + j] = o->wheel_pos[i][j];
+        }
+        /* slip: the tyre's traction use (MW Tire +traction, >= 1 slipping) and its
+           patch speeds; marks as 0x59dbb0 on a sliding tyre */
+        float lat = msim_GetWheelSkid(c, k), lsl = msim_GetWheelSlip(c, k);
+        int sliding = t->traction >= 1.0f;
+        o->wheel_slip[i] = t->traction < 0 ? 0 : t->traction > 1 ? 1 : t->traction;
+        o->wheel_lslip[i] = lsl;
+        o->wheel_sliding[i] = sliding;
+        o->wheel_slipv[i][0] = sliding ? lsl : 0; o->wheel_slipv[i][1] = lat;
+        o->wheel_latv[i] = fabsf(lat);
+        o->wheel_skid[i] = o->wheel_skid_w[i] = 0;
+        float vl = sqrtf(v[0] * v[0] + v[1] * v[1]);
+        if (sliding && o->wheel_contact[i] && vl > 1.0f) {
+            float l2 = fabsf((M[4] * -v[1] + M[5] * v[0]) / vl);
+            o->wheel_skid_w[i] = wr[5] * SURF(o->wheel_surface[i])->skid_width * (l2 < 0.5f ? 0.5f : l2);
+            o->wheel_skid[i] = l2 < 0.3f ? 0.3f : l2;
+        }
+    }
+}
+int n2sim_use_msim(N2Sim *s, const char *car, const int levels[7], float ride_raise)
+{
+    const MsimCarDef *d = car ? msim_find_car(car) : NULL;
+    if (!d) return 0;
+    MsimSpecs sp;
+    msim_specs_build(d, levels, &sp);
+    if (!s->ms) { s->ms = (MsimCar *)calloc(1, sizeof *s->ms); if (!s->ms) return 0; }
+    msim_init(s->ms, &sp, ms_ground, s);
+    /* ModelOffset (render frame) from the root Bounds pivot */
+    s->ms_mo[0] = sp.body.pivot[2]; s->ms_mo[1] = -sp.body.pivot[0]; s->ms_mo[2] = sp.body.pivot[1];
+    s->ms_ride = ride_raise;
+    {   float oh, pitch, cr[4];
+        msim_rest_pose(&sp, &oh, &pitch, cr);
+        for (int i = 0; i < 4; i++) s->ms_crest[i] = cr[MS_W(i)];
+    }
+    /* the AI's wheel angle over MW's full lock (susp_ai_steering: STEERING x 45 degrees) */
+    s->ms_maxsteer = (sp.tires.steering > 0 ? sp.tires.steering : 1.0f) * 45.0f * (PI_F / 180.0f);
+    s->ms_live = 0; s->ms_qchecked = 0; s->ms_qconj = 0;
+    ms_body_mass(s);
+    ms_place(s);
+    return 1;
+}
+int n2sim_is_msim(const N2Sim *s) { return s->ms != NULL; }
+
 void n2sim_step(N2Sim *s, float dt)                                    /* 0x5b72d0 */
 {
     dt *= g_time_scale;
@@ -3483,10 +3840,12 @@ void n2sim_step(N2Sim *s, float dt)                                    /* 0x5b72
     memset(s->hyd_hit, 0, sizeof s->hyd_hit);                          /* carstate +0x3c8[4] */
     for (int i = 0; i < 4; i++) s->gc[i].valid = 0;
     for (int i = 0; i < 4; i++) s->cs_bottom[i] = 0;          /* 0x5b730b */
+    if (s->mover != N2_MOVER_PHYSICS) s->ms_live = 0;   /* msim takes the body over on the way back */
     if (s->mover == N2_MOVER_MELLO) { mello_frame(s, dt); return; }
     if (s->mover == N2_MOVER_NIS) { nis_frame(s, dt); return; }
     if (s->mover == N2_MOVER_TRAFFIC) { tm_frame(s, dt); return; }
     if (s->mover == N2_MOVER_FAR) { far_frame(s, dt); return; }
+    if (s->ms) { ms_frame(s, dt); return; }
     frame_setup(s, dt);
     int n = (int)(dt / HMIN) + 1;
     float h = dt / (float)n;
@@ -3597,6 +3956,7 @@ void n2sim_state(const N2Sim *s, N2State *o)
         }
         return;
     }
+    if (s->ms) { ms_state(s, o); return; }
     for (int i = 0; i < 4; i++) {
         const Wheel *w = &s->wh[i];
         o->wheel_spin[i] = w->angle;

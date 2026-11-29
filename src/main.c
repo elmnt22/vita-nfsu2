@@ -63,6 +63,7 @@
 #include "canyon.h"
 #include "xpcity.h"
 #include "addcar.h"
+#include "msim.h"
 #include "carconv.h"   /* CC_VERSION */
 static int n2_find_record(const unsigned char *g, long len, const char *name, unsigned char *out);
 #include "ai.h"
@@ -4226,6 +4227,41 @@ static int g_n2_race_mode;
    (PerfConfig +0x330) the working record is built from (0x5ac4f0) */
 static unsigned char g_n2rec_raw[N2_REC_SIZE];
 static PerfParts g_n2_pp;
+/* H3: an add-on car runs its own game's simulation (msim.c) on the physics mover;
+   msimoff.txt brings back the UG2 model. The UG2 performance shop's fitted
+   levels (0..3 per category) become the car's own upgrade levels of the same
+   kind, as the same fraction of its own maximum: tyres (UG2 8), brakes (6),
+   suspension (5), transmission (1), engine (0), turbo (4), nitrous (2). UG2's
+   ECU, torque and weight categories have no counterpart in its own game. */
+static int msim_disabled(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        FILE *f = fopen("ux0:data/NFSU2/msimoff.txt", "r");
+        v = f != NULL;
+        if (f) fclose(f);
+    }
+    return v;
+}
+static void n2_use_own_sim(N2Sim *s, const unsigned char *rec, const PerfParts *pp)
+{
+    char name[33];
+    if (!s || !rec || msim_disabled()) return;
+    memcpy(name, rec, 32); name[32] = 0;
+    if (addcar_index(name) < 0) return;
+    const MsimCarDef *d = msim_find_car(name);
+    if (!d) { printf("own sim: %s has no specs -- the UG2 model drives it%c", name, 10); return; }
+    static const int ug2cat[MSIM_UP_COUNT] = { 8, 6, 5, 1, 0, 4, 2 };
+    int lv[MSIM_UP_COUNT];
+    for (int k = 0; k < MSIM_UP_COUNT; k++) {
+        float f = pp ? pp->level[ug2cat[k]] / 3.0f : 0.0f;
+        f = f < 0 ? 0 : f > 1 ? 1 : f;
+        lv[k] = (int)(f * (float)d->max_level[k] + 0.5f);
+    }
+    const AcRender *r = addcar_render(name);
+    if (n2sim_use_msim(s, name, lv, r ? r->ride_height * 0.0254f : 0.0f))
+        printf("own sim: %s levels %d %d %d %d %d %d %d%c", name, lv[0], lv[1], lv[2], lv[3], lv[4], lv[5], lv[6], 10);
+}
 /* the player's turbo / nitrous levels for its sound banks (0x5995e0(4) / (2)), its engine sound
    level (CarPreSetup 0x4593b0: EAXCar +0x94) and transmission level (+0xa4 = 0x5995e0(1)) */
 static int g_n2_aud_lv[4];
@@ -5206,6 +5242,7 @@ static float n2_player_tick(const N2Scene *scene, float carpos[3], float vel[2],
         if (g_n2) n2sim_ground_exact(g_n2, g_wcoll != NULL);
         if (g_n2) n2sim_set_race(g_n2, g_n2_race_mode == PERF_MODE_DRIFT, 0, 1);   /* 0x89e7f4 medium */
         if (g_n2) n2sim_set_streetx(g_n2, g_n2_race_mode == PERF_MODE_STREETX2);
+        if (g_n2) n2_use_own_sim(g_n2, g_n2rec, &g_n2_pp);
         g_n2_gen = g_n2rec_gen; g_n2_live = 0; g_n2_nos_applied = -1;
     }
     if (!g_n2) return 0;
@@ -7442,6 +7479,7 @@ static int rt_roam_start(const char *troot, const char *dataroot, const char *ca
             wcoll_ctx_init(&c->wc);
             c->s = n2sim_create(o->rec, rt_ground, &c->wc);
             if (!c->s) break;
+            n2_use_own_sim(c->s, o->rec, &o->parts);
             float park[3] = { pos[0], pos[1], -123456.0f };             /* 0x5f6e20 */
             n2sim_ground_exact(c->s, g_wcoll != NULL);
             n2sim_nitrous_refill(c->s);
@@ -7790,6 +7828,7 @@ static int rt_spawn(const N2Scene *scene)
         RT_CRUMB("spawn: opponent %d sim", k);
         c->s = n2sim_create(o->rec, rt_ground, &c->wc);
         if (!c->s) { RT_CRUMB("spawn: opponent %d no sim", k); break; }
+        n2_use_own_sim(c->s, o->rec, &o->parts);
         n2sim_ground_exact(c->s, g_wcoll != NULL);
         n2sim_nitrous_refill(c->s);
         n2sim_reset(c->s, p, g_rt.gridh[g_rt.oslot[k]]);
