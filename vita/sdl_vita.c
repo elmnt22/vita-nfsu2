@@ -2308,11 +2308,12 @@ static void pfor_close(int use) {
     __sync_synchronize();
 }
 static int pfor_async_used;
+void vita_parallel_join(void);
 /* Workers only; the caller continues and collects them with
    vita_parallel_join(). */
 void vita_parallel_async(int n, void (*fn)(int i, void *ctx), void *ctx) {
     if (n <= 0) return;
-    if (pfor_async_used) { sceKernelWaitSema(pfor_done, pfor_async_used, NULL); pfor_async_used = 0; }
+    vita_parallel_join();   /* a pending call (the gate counts its joined workers) */
     if (!pfor_state) pfor_state = pfor_init() ? 1 : -1;
     if (pfor_state < 0) { for (int i = 0; i < n; i++) fn(i, ctx); return; }
     int use = n < PFOR_WORKERS ? n : PFOR_WORKERS;
