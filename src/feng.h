@@ -186,6 +186,9 @@ int  feng_tpk_load(const unsigned char *d, long len, const uint32_t *keys,
 /* The same from a file, reading only the wanted plain records' bytes;
  * -1 when the file is a JDLZ bundle or unreadable (read it whole then). */
 int  feng_tpk_load_file(const char *path, const uint32_t *keys, int nkeys, FengImage *out);
+/* the same for NFS Carbon's TPKs (World Expansion: Cars logos): its texture records are
+   variable length (fields, then a length-prefixed name), read by key */
+int  feng_tpk_load_file_carbon(const char *path, const uint32_t *keys, int nkeys, FengImage *out);
 void feng_image_free(FengImage *img);
 
 /* FNTF bitmap font (LANGUAGES/<lang>.bin chunk 0x00030201). Glyph metrics are

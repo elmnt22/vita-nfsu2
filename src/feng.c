@@ -950,8 +950,28 @@ int feng_tpk_load(const unsigned char *d, long len, const uint32_t *keys,
 static int tpkf_read(FILE *f, long at, void *dst, long n) {
     return n >= 0 && fseek(f, at, SEEK_SET) == 0 && (long)fread(dst, 1, (size_t)n, f) == n;
 }
+/* NFS Carbon texture record, from its key: +0x08 pixel offset, +0x0c palette offset (-1 none),
+   +0x10 pixel size, +0x14 palette size, +0x1c width, +0x1e height, +0x22 format (UG2's codes:
+   0x20 BGRA8, 0x22/0x24/0x26 DXT1/3/5). Recast as a UG2 record (name-relative offsets) for
+   decode_record; 0 = not a plausible record at k. */
+static int carbon_rec(const unsigned char *k, unsigned char rec[0x80])
+{
+    uint32_t off = n2_u32(k + 8), paloff = n2_u32(k + 0x0c), palsz = n2_u32(k + 0x14);
+    int w = k[0x1c] | k[0x1d] << 8, h = k[0x1e] | k[0x1f] << 8;
+    unsigned char fmt = k[0x22];
+    if (w <= 0 || h <= 0 || w > 2048 || h > 2048 || (w & (w - 1)) || (h & (h - 1))) return 0;
+    if (fmt != 0x08 && fmt != 0x20 && fmt != 0x22 && fmt != 0x24 && fmt != 0x26) return 0;
+    memset(rec, 0, 0x80);
+    if (paloff == 0xffffffffu) { paloff = 0; palsz = 0; }
+    memcpy(rec + 0x24, &off, 4); memcpy(rec + 0x28, &paloff, 4); memcpy(rec + 0x30, &palsz, 4);
+    rec[0x38] = (unsigned char)w; rec[0x39] = (unsigned char)(w >> 8);
+    rec[0x3a] = (unsigned char)h; rec[0x3b] = (unsigned char)(h >> 8);
+    rec[0x3e] = fmt;
+    return 1;
+}
+
 static int tpkf_header(FILE *f, long flen, long hbeg, long hend, const uint32_t *keys,
-                       int nkeys, FengImage *out, int *comp) {
+                       int nkeys, FengImage *out, int *comp, int carbon) {
     long hl = hend - hbeg;
     if (hl <= 0 || hl > 4 * 1024 * 1024) return 0;
     unsigned char *h = (unsigned char *)malloc((size_t)hl);
@@ -979,7 +999,29 @@ static int tpkf_header(FILE *f, long flen, long hbeg, long hend, const uint32_t 
         if ((unsigned long)sz > (unsigned long)(hl - o - 8)) break;   /* no signed wrap (audit 11-17) */
         long body = o + 8, bend = body + (long)sz;
         if (id == 0x33310003u) *comp = 1;            /* compressed: the whole-bundle path */
-        if (id == 0x33310004u) {
+        if (id == 0x33310004u && carbon) {
+            for (int i = 0; i < nkeys; i++) {
+                if (out[i].rgba) continue;
+                unsigned char kb[4]; memcpy(kb, &keys[i], 4);
+                for (long r = body; r + 0x24 <= bend; r++) {
+                    if (memcmp(h + r, kb, 4)) continue;
+                    unsigned char rc[0x80];
+                    if (!carbon_rec(h + r, rc)) continue;
+                    uint32_t off = n2_u32(rc + 0x24), paloff = n2_u32(rc + 0x28), palsz = n2_u32(rc + 0x30);
+                    long need = (long)n2_u32(h + r + 0x10), pal = palsz ? 1024 : 0;
+                    if (need <= 0 || need > 16 * 1024 * 1024 || pix + (long)off + need > flen) break;
+                    unsigned char *buf = (unsigned char *)malloc((size_t)(need + pal));
+                    if (!buf) break;
+                    uint32_t z = 0, pr = (uint32_t)need;
+                    memcpy(rc + 0x24, &z, 4); memcpy(rc + 0x28, &pr, 4);
+                    if (tpkf_read(f, pix + (long)off, buf, need) &&
+                        (!pal || tpkf_read(f, pix + (long)paloff, buf + need, pal)) &&
+                        decode_record(rc, buf, need + pal, &out[i])) filled++;
+                    free(buf);
+                    break;
+                }
+            }
+        } else if (id == 0x33310004u) {
             for (long r = body; r + 0x7c <= bend; r += 0x7c) {
                 const unsigned char *rec = h + r + 0x0c;
                 int k = want_index(keys, nkeys, out, n2_u32(rec + 0x18));
@@ -1013,7 +1055,7 @@ static int tpkf_header(FILE *f, long flen, long hbeg, long hend, const uint32_t 
     return filled;
 }
 static int tpkf_walk(FILE *f, long flen, long beg, long end, const uint32_t *keys,
-                     int nkeys, FengImage *out, int depth, int *comp) {
+                     int nkeys, FengImage *out, int depth, int *comp, int carbon) {
     int filled = 0;
     for (long o = beg; o + 8 <= end; ) {
         unsigned char hd[8];
@@ -1021,9 +1063,9 @@ static int tpkf_walk(FILE *f, long flen, long beg, long end, const uint32_t *key
         uint32_t id = n2_u32(hd), sz = n2_u32(hd + 4);
         if ((unsigned long)sz > (unsigned long)(end - o - 8)) break;   /* no signed wrap (audit 11-17) */
         long body = o + 8, bend = body + (long)sz;
-        if (id == 0xb3310000u) filled += tpkf_header(f, flen, body, bend, keys, nkeys, out, comp);
+        if (id == 0xb3310000u) filled += tpkf_header(f, flen, body, bend, keys, nkeys, out, comp, carbon);
         else if ((id & 0x80000000u) && depth < 4)
-            filled += tpkf_walk(f, flen, body, bend, keys, nkeys, out, depth + 1, comp);
+            filled += tpkf_walk(f, flen, body, bend, keys, nkeys, out, depth + 1, comp, carbon);
         o = bend;
     }
     return filled;
@@ -1036,9 +1078,19 @@ int feng_tpk_load_file(const char *path, const uint32_t *keys, int nkeys, FengIm
     if (fseek(f, 0, SEEK_END) == 0) flen = ftell(f);
     if (flen < 8 || !tpkf_read(f, 0, m, 4) || !memcmp(m, "JDLZ", 4)) { fclose(f); return -1; }
     int comp = 0;
-    int filled = tpkf_walk(f, flen, 0, flen, keys, nkeys, out, 0, &comp);
+    int filled = tpkf_walk(f, flen, 0, flen, keys, nkeys, out, 0, &comp, 0);
     fclose(f);
     return comp ? -1 : filled;
+}
+int feng_tpk_load_file_carbon(const char *path, const uint32_t *keys, int nkeys, FengImage *out) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    long flen = -1;
+    if (fseek(f, 0, SEEK_END) == 0) flen = ftell(f);
+    int comp = 0;
+    int filled = flen > 8 ? tpkf_walk(f, flen, 0, flen, keys, nkeys, out, 0, &comp, 1) : 0;
+    fclose(f);
+    return filled;
 }
 
 /* ---------------------------------------------------------------- fonts */

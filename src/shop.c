@@ -16,6 +16,8 @@
 #include "airace.h"
 #include "beyond.h"
 #include "xpcity.h"
+#include "addcar.h"
+#include "carconv.h"
 #include "movie.h"
 #include "mplay.h"
 #include "beyond.h"
@@ -569,7 +571,7 @@ static const char *group_name(int g) {   /* as in the part hash "<CAR>_KITnn_<NA
 
 /* ------------------------------------------------------------------ data */
 
-typedef struct { uint32_t key; GLuint tex; int w, h; unsigned char additive, tries; long off; } ShopTex;   /* off: its pixels in the cache, not read yet; tries: failed reads so far */
+typedef struct { uint32_t key; GLuint tex; int w, h; unsigned char additive, tries, file; long off; } ShopTex;   /* off: its pixels in the cache, not read yet; tries: failed reads so far; file 1: the add-on car logo cache */
 typedef struct { GLuint tex; int aw, ah, ok; FengFont f; } ShopFont;
 
 typedef struct {
@@ -615,7 +617,7 @@ struct Shop {
     GLuint res_tex[PK_COUNT][FENG_MAX_RES];
     short res_ti[PK_COUNT][FENG_MAX_RES];    /* res_tex's ShopTex while not read yet, else -1 */
     ShopTex *tex; int ntex;
-    FILE *texf; int tex_read; long tex_read_kb;   /* the cache, open for textures read on first use */
+    FILE *texf, *texf2; int tex_read; long tex_read_kb;   /* the cache (and the add-on car logos), open for textures read on first use */
     int keepable;                            /* a full shop_open: its read-only data may go to the next open (shop_keep) */
     ShopFont font[4]; int nfont;
     GLuint qb_vbo, qb_nbo, qb_ibo;
@@ -1896,10 +1898,11 @@ static GLuint upload_rgba(int w, int h, const unsigned char *px) {
 static GLuint tex_load(Shop *s, ShopTex *t) {
     if (t->tex || !t->off) return t->tex;
     long off = t->off;
-    if (!s->texf) s->texf = fopen(SHOP_CACHE, "rb");
+    FILE **fp = t->file ? &s->texf2 : &s->texf;
+    if (!*fp) *fp = fopen(t->file ? addcar_logo_file() : SHOP_CACHE, "rb");
     size_t n = (size_t)t->w * t->h * 4;
-    unsigned char *px = s->texf ? (unsigned char *)malloc(n ? n : 1) : NULL;
-    if (px && !fseek(s->texf, off, SEEK_SET) && fread(px, 1, n, s->texf) == n) {
+    unsigned char *px = *fp ? (unsigned char *)malloc(n ? n : 1) : NULL;
+    if (px && !fseek(*fp, off, SEEK_SET) && fread(px, 1, n, *fp) == n) {
         GLint bound = 0; glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
         t->tex = upload_rgba(t->w, t->h, px);
         glBindTexture(GL_TEXTURE_2D, (GLuint)bound);
@@ -1978,6 +1981,96 @@ static void help_bar_lift(FengPackage *pk) {
     }
 }
 
+/* ---- World Expansion: Cars logos (C7) ----
+   The add-on cars' badges and brand marks from their own games' front ends (addcar_logo), in a
+   cache beside the shop's: "OUADDL01", car count, texture count, then the shop cache's entries
+   (key, w | h << 16, blend, RGBA). Keys: SECONDARY_LOGO_<car> and CARSELECT_MANUFACTURER_<car>
+   (looked up before the make's). Built once, on the first car select after the cars arrive. */
+#define ADDLOGO_MW "ux0:data/NFSU2/expansion/mw/FRONTEND/FrontB.lzc"
+#define ADDLOGO_CB "ux0:data/NFSU2/expansion/carbon/FRONTEND/FRONTB1.BUN"
+static int addlogo_build(const char *path, int ncar)
+{
+    int cap = 2 * ncar, m = 0, nt = 0, got_mw = 0, got_cb = 0;
+    uint32_t *src = (uint32_t *)calloc((size_t)cap, 4), *dst = (uint32_t *)calloc((size_t)cap, 4);
+    int *game = (int *)calloc((size_t)cap, sizeof *game);
+    FengImage *img[2] = { (FengImage *)calloc((size_t)cap, sizeof(FengImage)), (FengImage *)calloc((size_t)cap, sizeof(FengImage)) };
+    if (!src || !dst || !game || !img[0] || !img[1]) goto done;
+    for (int i = 0; i < ncar; i++) {
+        const char *badge, *brand, *car = addcar_name(i);
+        int g = addcar_logo(i, &badge, &brand);
+        char a[96], b[96];
+        if (badge) {
+            snprintf(a, sizeof a, "SECONDARY_LOGO_%s", badge); snprintf(b, sizeof b, "SECONDARY_LOGO_%s", car);
+            src[m] = feng_tex_key(a); dst[m] = feng_tex_key(b); game[m++] = g;
+        }
+        if (brand) {
+            snprintf(a, sizeof a, "CARSELECT_MANUFACTURER_%s", brand); snprintf(b, sizeof b, "CARSELECT_MANUFACTURER_%s", car);
+            src[m] = feng_tex_key(a); dst[m] = feng_tex_key(b); game[m++] = g;
+        }
+    }
+    got_cb = feng_tpk_load_file_carbon(ADDLOGO_CB, src, m, img[1]);
+    {   long plen = 0;
+        unsigned char *packed = n2_read_file(ADDLOGO_MW, &plen);
+        if (packed && plen > 16 && !memcmp(packed, "JDLZ", 4)) {
+            long flen = (long)n2_u32(packed + 8);
+            unsigned char *fb = flen > 0 && flen < 64L * 1024 * 1024 ? (unsigned char *)malloc((size_t)flen) : NULL;
+            if (fb && n2_jdlz(packed, (int)plen, fb, (int)flen) == flen) got_mw = feng_tpk_load(fb, flen, src, m, img[0]);
+            free(fb);
+        }
+        free(packed);
+    }
+    {
+        char tmp[620]; snprintf(tmp, sizeof tmp, "%s.tmp", path);
+        FILE *f = fopen(tmp, "wb");
+        if (!f) goto done;
+        for (int k = 0; k < m; k++) if (img[0][k].rgba || img[1][k].rgba) nt++;
+        fwrite("OUADDL01", 1, 8, f); put32(f, (uint32_t)ncar); put32(f, (uint32_t)nt);
+        for (int k = 0; k < m; k++) {
+            int own = game[k] == CC_GAME_CARBON;   /* the car's own game first, then the other's copy */
+            const FengImage *e = img[own][k].rgba ? &img[own][k] : &img[!own][k];
+            if (!e->rgba) continue;
+            put32(f, dst[k]); put32(f, (uint32_t)e->w | (uint32_t)e->h << 16); put32(f, e->blend);
+            fwrite(e->rgba, 4, (size_t)e->w * e->h, f);
+        }
+        int ok = !ferror(f); ok = fclose(f) == 0 && ok;
+        if (ok) { remove(path); ok = rename(tmp, path) == 0; }
+        if (!ok) { remove(tmp); nt = 0; }
+    }
+    printf("shop: add-on car logos: %d of %d (MW %d, Carbon %d)\n", nt, m, got_mw, got_cb < 0 ? 0 : got_cb);
+done:
+    for (int g = 0; g < 2; g++) { if (img[g]) for (int k = 0; k < cap; k++) feng_image_free(&img[g][k]); free(img[g]); }
+    free(src); free(dst); free(game);
+    return nt;
+}
+static void addlogo_list(Shop *s)
+{
+    int ncar = addcar_count();
+    if (ncar <= 0) return;
+    const char *path = addcar_logo_file();
+    unsigned char h[16];
+    FILE *f = fopen(path, "rb");
+    int ok = f && fread(h, 1, 16, f) == 16 && !memcmp(h, "OUADDL01", 8) && (int)n2_u32(h + 8) == ncar;
+    if (!ok) {   /* none yet, or made for another set of cars */
+        if (f) fclose(f);
+        f = addlogo_build(path, ncar) > 0 ? fopen(path, "rb") : NULL;
+        ok = f && fread(h, 1, 16, f) == 16 && !memcmp(h, "OUADDL01", 8);
+    }
+    if (!ok) { if (f) fclose(f); return; }
+    uint32_t nt = n2_u32(h + 12);
+    ShopTex *nw = nt ? (ShopTex *)realloc(s->tex, sizeof *s->tex * (size_t)(s->ntex + (int)nt)) : NULL;
+    if (!nw) { fclose(f); return; }
+    s->tex = nw;
+    long at = 16; unsigned char c[12];
+    for (uint32_t i = 0; i < nt && !fseek(f, at, SEEK_SET) && fread(c, 1, 12, f) == 12; i++) {
+        uint32_t wh = n2_u32(c + 4);
+        ShopTex *t = &s->tex[s->ntex++]; memset(t, 0, sizeof *t);
+        t->key = n2_u32(c); t->w = (int)(wh & 0xffff); t->h = (int)(wh >> 16); t->additive = n2_u32(c + 8) == 6;
+        t->file = 1; t->off = at + 12;
+        at += 12 + (long)t->w * t->h * 4;
+    }
+    fclose(f);
+}
+
 /* Streamed: the packages part read whole, then one texture at a time
    through one reused buffer -- never the whole ~19 MB file in memory (the
    boot opens this beside the world load). */
@@ -2029,6 +2122,7 @@ static int load_cache(Shop *s) {
         at += 12 + n;
     }
     fclose(f);
+    addlogo_list(s);
     {   double fq = 1000.0 / (double)SDL_GetPerformanceFrequency();
         printf("shop: cache ms: packages %.1f (%ld KB) texture list %.1f (%d textures, %ld KB, read on first use)\n",
                (double)(lq1 - lq0) * fq, bunlen >> 10, (double)(SDL_GetPerformanceCounter() - lq1) * fq,
@@ -2867,6 +2961,7 @@ void shop_close(Shop **sp) {
     Shop *s = *sp;
     if (s->ntex) printf("shop: %d of %d textures read on use (%ld KB)\n", s->tex_read, s->ntex, s->tex_read_kb);
     if (s->texf) fclose(s->texf);
+    if (s->texf2) fclose(s->texf2);
     if (g_keep_req) shop_keep_put(s);   /* (shop_close_keep: tex, strings, fonts, database go to the next open) */
     for (int i = 0; i < s->ntex; i++) if (s->tex[i].tex) glDeleteTextures(1, &s->tex[i].tex);
     glDeleteTextures(4, s->mag_tex);
@@ -12182,8 +12277,10 @@ void shop_draw(Shop *s, const RProg *rp, GpuMesh *quad, int width, int height) {
         const ShopTex *ph = tex_find(s, K_GENERIC_PLACEHOLDER);
         char nm[64];
         ObjOv *ov = &s->ov[s->nov++]; memset(ov, 0, sizeof *ov); ov->hash = O_QR_LOGO;
-        snprintf(nm, sizeof nm, "CARSELECT_MANUFACTURER_%s", c ? c->make : "");
+        snprintf(nm, sizeof nm, "CARSELECT_MANUFACTURER_%s", c ? c->folder : "");   /* an add-on car's own mark first */
         const ShopTex *lt = c ? tex_find(s, feng_tex_key(nm)) : NULL;
+        snprintf(nm, sizeof nm, "CARSELECT_MANUFACTURER_%s", c ? c->make : "");
+        if (!lt && c) lt = tex_find(s, feng_tex_key(nm));
         if (!lt) lt = ph;
         if (lt) ov->tex = lt->tex; else ov->hide = 1;
         ov = &s->ov[s->nov++]; memset(ov, 0, sizeof *ov); ov->hash = O_QR_BADGE;
@@ -12228,8 +12325,10 @@ void shop_draw(Shop *s, const RProg *rp, GpuMesh *quad, int width, int height) {
         const ShopTex *ph = tex_find(s, K_GENERIC_PLACEHOLDER);
         char nm[64];
         ObjOv *ov = &s->ov[s->nov++]; memset(ov, 0, sizeof *ov); ov->hash = O_QR_LOGO;   /* GetCarTypeLogoHash(type, 1) */
-        snprintf(nm, sizeof nm, "CARSELECT_MANUFACTURER_%s", c ? c->make : "");
+        snprintf(nm, sizeof nm, "CARSELECT_MANUFACTURER_%s", c ? c->folder : "");   /* an add-on car's own mark first */
         const ShopTex *lt = c ? tex_find(s, feng_tex_key(nm)) : NULL;
+        snprintf(nm, sizeof nm, "CARSELECT_MANUFACTURER_%s", c ? c->make : "");
+        if (!lt && c) lt = tex_find(s, feng_tex_key(nm));
         if (!lt) lt = ph;
         if (lt) ov->tex = lt->tex; else ov->hide = 1;
         ov = &s->ov[s->nov++]; memset(ov, 0, sizeof *ov); ov->hash = O_QR_BADGE;         /* (type, 0) */

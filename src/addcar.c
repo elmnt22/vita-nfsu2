@@ -408,6 +408,90 @@ static void put_power(unsigned char *r, const char *name)
     }
 }
 
+/* ---- front-end logos (C7) ----
+   Each car's model badge (SECONDARY_LOGO_<badge>) and brand mark (CARSELECT_MANUFACTURER_<brand>)
+   as its own game's car select shows them, read from that game's front end (MW FrontB.lzc,
+   Carbon FRONTB1.BUN; the other game's copy if its own lacks it) into one cache by shop.c. A
+   NULL brand = a make UG2 has: its own logo stays. Carbon marks its Corvettes, 1969/71 Dodges
+   and Shelbys apart from the parent make; those keep the mark. */
+typedef struct { const char *name, *badge, *brand; } AcLogo;
+static const AcLogo k_logo[] = {
+    { "911GT2", "911GT2", "PORSCHE" },
+    { "911TURBO", "911TURBO", "PORSCHE" },
+    { "997S", "997S", "PORSCHE" },
+    { "A4", "A4_32", NULL },
+    { "BMWM3", "M3", "BMW" },
+    { "BMWM3GTR", "M3_GTR", "BMW" },
+    { "BMWM3GTRE46", "M3_GTRE46", "BMW" },
+    { "CAMARO", "CAMARO", "CHEVROLET" },
+    { "CARRERAGT", "CARRERA_GT", "PORSCHE" },
+    { "CAYMANS", "CAYMANS", "PORSCHE" },
+    { "CLIO", "CLIO", "RENAULT" },
+    { "CLK500", "CLK500", "MERCEDES" },
+    { "COBALTSS", "COBALTSS", "CHEVROLET" },
+    { "CORVETTE", "CORVETTE_CAR", "CORVETTE" },
+    { "CORVETTEC6R", "CORVETTEC6R", "CORVETTE" },
+    { "CTS", "CTS", NULL },
+    { "DB9", "DB9", "ASTON_MARTIN" },
+    { "ECLIPSEGT", "ECLIPSEGT", NULL },
+    { "ELISE", "ELISE", "LOTUS" },
+    { "FORDGT", "FORDGT", NULL },
+    { "GALLARDO", "GALLARDO", "LAMBORGHINI" },
+    { "GTI", "GTI", NULL },
+    { "IMPREZASTI06", "IMPREZZAWRX", NULL },
+    { "MONARO", "MONARO", "VAUXHALL" },
+    { "MURCIELAGO", "MURCIELAGO", "LAMBORGHINI" },
+    { "PUNTO", "PUNTO", "FIAT" },
+    { "RX8SPEEDT", "RX8SPEED", NULL },
+    { "SL500", "SL500", "MERCEDES" },
+    { "SL65", "SL65", "MERCEDES" },
+    { "SLR", "SLR", "MERCEDES" },
+    { "VIPER", "VIPER", "DODGE" },
+    { "300C", "300C", "CHRYSLER" },
+    { "997GT3RS", "GT3RS", "PORSCHE" },
+    { "997TT", "997TT", "PORSCHE" },
+    { "BRERA", "BRERA", "ALFA_ROMEO" },
+    { "CAMARON", "CAMARO_CONCEPT", "CHEVROLET" },
+    { "CCX", "CCX", "KOENIGSEGG" },
+    { "CHALLENGER71", "CHALLENGER71", "DODGE_VINTAGE" },
+    { "CHALLENGERN", "CHALLENGERN", "DODGE" },
+    { "CHARGER06", "CHARGER06", "DODGE" },
+    { "CHARGER69", "CHARGER69", "DODGE_VINTAGE" },
+    { "CHEVELLE", "CHEVELLE", "CHEVROLET" },
+    { "CORVETTEZ06", "Z06", "CORVETTE" },
+    { "CUDA", "CUDA", "PLYMOUTH" },
+    { "EUROPA", "EUROPA", "LOTUS" },
+    { "JAGUARXK", "XK", "JAGUAR" },
+    { "LANCEREVO9", "LANCEREVO9", NULL },
+    { "MAZDASPEED3", "MAZDASPEED3", NULL },
+    { "MR2", "MR2", NULL },
+    { "MURCIELAGO640", "MURCIELAGO_LP640", "LAMBORGHINI" },
+    { "MUSTANGSHLBYN", "MUSTANGSHLBYN", "SHELBY" },
+    { "MUSTANGSHLBYO", "MUSTANGSHLBYO", "SHELBY_VINTAGE" },
+    { "R32", "R32", NULL },
+    { "R8", "R8", NULL },
+    { "ROADRUNNER", "ROADRUNNER", "PLYMOUTH" },
+    { "ZONDA", "ZONDA", "PAGANI" },
+};
+int addcar_logo(int i, const char **badge, const char **brand)
+{
+    const char *n = addcar_name(i);
+    *badge = *brand = NULL;
+    if (!n) return 0;
+    for (size_t k = 0; k < sizeof k_logo / sizeof *k_logo; k++)
+        if (!strcmp(k_logo[k].name, n)) { *badge = k_logo[k].badge; *brand = k_logo[k].brand; break; }
+    return k_cars[g_idx[i]].game;
+}
+const char *addcar_logo_file(void)
+{
+    static char p[600];
+    char d[600];
+    snprintf(d, sizeof d, "%s/cache", g_dataroot); mkdir(d, 0777);
+    snprintf(d, sizeof d, "%s/cache/addcars", g_dataroot); mkdir(d, 0777);
+    snprintf(p, sizeof p, "%s/cache/addcars/logos_v1.bin", g_dataroot);
+    return p;
+}
+
 /* ---- the car table ---- */
 static void put_str(unsigned char *r, int off, int cap, const char *s)
 {
