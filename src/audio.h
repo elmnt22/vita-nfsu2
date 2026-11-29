@@ -93,6 +93,10 @@ typedef struct {
     AudioSampleBand decel_bands[3]; /* .abk Ginsu loops on coast */
     AudioSampleBand idle_band;      /* stationary loop, blended out by ~2200rpm */
     Ginsu20State gin;               /* native Gnsu20 sweeps (preferred) */
+    Ginsu20State gin2;              /* a Carbon car's exhaust layer (has_gin_data 0 = none) */
+    const void *hyb;                /* its AcHyb (addcar.h): the 4-voice mix, NULL = the UG2 mix */
+    struct { float bc, c0, c4, o34, o38, o3c, o70, p; } hl[2];   /* HybridNGEngine / HybridMotor state */
+    float hthr[4], hdr[4], hrs, hT; int hn; /* throttle and rpm-change Average(4)s, the previous rpm, the throttle */
     int sample_mode;                /* 1 = .abk loops loaded, 0 = synth fallback */
     volatile float master_volume;   /* main thread writes */
     volatile float rpm_lo, rpm_hi;  /* main thread writes: target_rpm's idle and limiter (engine record
@@ -265,6 +269,8 @@ enum { AFX_ENV = 1,     /* IG_GLOBAL/ENV_COMMON_MB clips 0..7 */
        AFX_PRAIN,       /* CARSFX_Rain's FX_Weather patch: IG_GLOBAL/FX_Rain_MB bank sounds 0..15 */
        AFX_PWIND,       /* CARSFX_WindWeather's FX_WIND_Weather patch: IG_GLOBAL/WIND_00_MB bank sounds 0..15 */
        AFX_PMAIN,       /* the URL planes' FX_MAIN_MEM patch: IG_GLOBAL/FX_MAIN_MEM_MB bank sounds 0..31 */
+       AFX_EEENG,       /* a Carbon add-on car's CAR_ENG patch bank (the S10A after it), sounds 0..15 */
+       AFX_EEEXH,       /* its CAR patch bank (the exhaust layer's _ee.abk), sounds 0..15 */
        AFX_TURBO };     /* + n: AI turbo bank n (audio_load_ai_turbo_banks), bank sounds 0..7 */
 /* 0..199 the AI and traffic effects, 200.. the collisions (5 hits x 12
    stitch samples, 16 scrapes), 276/277 the player's turbo whine/blow-off,
@@ -285,8 +291,9 @@ enum { AFX_ENV = 1,     /* IG_GLOBAL/ENV_COMMON_MB clips 0..7 */
    the player's FX_SKID patch players (CARSFX_Skids: 2 instances x 7), 545..
    the AI cars' second FX_NITROUS instances (8 x 4), 577 / 578 the second
    CAR_SWTN instances (disengage / engage), 579.. the road transition
-   stitches (AUD_RoadTransitions: 2 sides x 4) */
-#define AUDIO_FXVOICES 587
+   stitches (AUD_RoadTransitions: 2 sides x 4), 587.. a Carbon add-on car's
+   EE patch players (CAR_ENG 8, CAR 8) */
+#define AUDIO_FXVOICES 603
 typedef struct {
     volatile int on;
     volatile int set, clip, loop;
@@ -315,6 +322,14 @@ int audio_load_swtn_bank(const char *path, unsigned *loops);
    as the patch's sample lists name them. path NULL frees the set. Takes
    audio_hold itself. Returns sounds loaded. */
 int audio_load_patch_bank(int set, const char *path);
+/* F0: a Carbon add-on car's EE patch bank (the S10A bank after the patch in its car_NN_{eng,exh}_mb_ee.abk:
+   SNR headers, EA-XAS v1) into set AFX_EEENG / AFX_EEEXH by S10A index; d NULL frees the set. Takes
+   audio_hold itself. Returns sounds loaded. */
+int audio_load_ee_bank(int set, const unsigned char *d, long len);
+/* F0: the EE patch inputs from layer L's (0 = the engine collection, SFXCTL_HybridNGEngine; 1 = the
+   exhaust, SFXCTL_HybridMotor) controller: rpm (+0xb4), throttle x 10.24, +0x34 volume, +0x70.
+   0 = the car has no Carbon mix. */
+int audio_hyb_ee(int L, int *rpm, int *thr, int *vol, int *o70);
 /* sound k of set has an authored loop */
 int audio_fx_loop(int set, int k);
 /* the turbo bank index (0x7f3338) of an audio row at a turbo upgrade

@@ -570,6 +570,20 @@ int addcar_engine_gin(const char *name, int layer, char *acl, char *dcl, size_t 
     return 0;
 }
 
+#include "addcar_hyb.h"
+const AcHyb *addcar_hyb(const char *name)
+{
+    for (size_t k = 0; k < sizeof k_hyb / sizeof *k_hyb; k++) if (!strcmp(k_hyb[k].name, name)) return &k_hyb[k];
+    return NULL;
+}
+int addcar_ee_path(const char *name, int layer, char *out, size_t cap)
+{
+    const AcHyb *h = addcar_hyb(name);
+    if (!h || layer < 0 || layer > 1 || h->l[layer].id < 0) return 0;
+    snprintf(out, cap, "%s/carbon/SOUND/ENGINE/car_%02d_%s_mb_ee.abk", AC_RAW, h->l[layer].id, layer ? "exh" : "eng");
+    return 1;
+}
+
 /* ---- the car table ---- */
 static void put_str(unsigned char *r, int off, int cap, const char *s)
 {

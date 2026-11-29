@@ -30,6 +30,17 @@ const char *addcar_logo_file(void);
 /* C6: the car's own engine sound sweeps (accel, decel paths); layer 0 = the engine (MW's only
    one), 1 = Carbon's exhaust. 0 = not an add-on car / no such layer. */
 int addcar_engine_gin(const char *name, int layer, char *acl, char *dcl, size_t cap);
+/* F0: a Carbon car's engineaudio fields (layout +0xb4..+0x120) for the engine [0] and exhaust [1]
+   layers, as SFXCTL_HybridMotor / SFXCTL_HybridNGEngine read them (NFSC 0x511eb0); NULL = none */
+typedef struct {
+    float b4; int bc; float c0; int c4; float c8, d0; int d4, d8;
+    float e0, e4, e8, f0, f8; int fc; float f100, f104, f10c; int f110; float f114, f118, f11c, f120;
+} AcHybL;
+/* l[k].id: the collection's +0x124 (its car_<id>_{eng,exh}_mb_ee.abk); ee: its +0x28..+0xb0 ints */
+typedef struct { const char *name; struct { AcHybL v; unsigned cap; int id; int ee[35]; } l[2]; } AcHyb;
+const AcHyb *addcar_hyb(const char *name);
+/* the EE patch file of layer 0 (engine, car_<id>_eng_mb_ee.abk) / 1 (exhaust, _exh_); 0 = none */
+int addcar_ee_path(const char *name, int layer, char *out, size_t cap);
 
 /* converts every car whose cache is missing or older (progress 0..1 for the loading
    screen); returns how many failed. Also done on demand by the first load of a car. */

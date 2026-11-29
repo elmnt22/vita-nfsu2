@@ -703,7 +703,10 @@ static void script_step(void) {
 /* ---- window / GL ------------------------------------------------------------ */
 static int g_inited;
 int sim_Init(Uint32 flags) {
-    if (g_inited) return 0;
+    if (g_inited) {   /* the engine dump test aid needs the mixer running (SDL_AUDIODRIVER=dummy) */
+        if ((flags & SDL_INIT_AUDIO) && getenv("OPENUG2_SIM_ENGRAW")) SDL_InitSubSystem(SDL_INIT_AUDIO);
+        return 0;
+    }
     g_inited = 1;
     SDL_SetMainReady();
     SDL_SetHint(SDL_HINT_OPENGL_ES_DRIVER, "0");

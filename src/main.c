@@ -2694,6 +2694,7 @@ static void car_load_sounds(const char *dataroot, const char *carname) {
     audio_load_turbo_bank(dataroot, carname);
     carsfx_player_car(dataroot, audio_car_row(carname));
     audio_hold(0);
+    carsfx_player_ee(carname);   /* a Carbon add-on car's EE patches (their banks take audio_hold) */
     printf("engine sweeps: %d for %s (%.0f-%.0f rpm)\n", ns, carname,
            g_engine.gin.accel_sweep.rpm_min, g_engine.gin.accel_sweep.rpm_max);
 }
@@ -17813,6 +17814,11 @@ int main(int argc, char **argv) {
     audio_load_fe_banks(dataroot);  LOAD_PUMP();
     carsfx_init(dataroot);  LOAD_PUMP();
     carsfx_player_car(dataroot, audio_car_row(carname));  LOAD_PUMP();
+#ifdef OPENUG2_SIM_PRE_H
+    if (getenv("OPENUG2_EE_SELFTEST"))   /* sim test aid: every add-on car's EE patches load and decode */
+        for (int i = 0; i < addcar_count(); i++) carsfx_player_ee(addcar_name(i));
+#endif
+    carsfx_player_ee(carname);  LOAD_PUMP();
     carsfx_set_slosh_claim(smk_slosh_claim);  LOAD_PUMP();
     audio_load_traffic_clip(dataroot);  LOAD_PUMP();
     options_load();

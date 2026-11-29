@@ -4,6 +4,7 @@
 #include "audio.h"
 #include "options.h"
 #include "speech.h"     /* the thunder stream */
+#include "addcar.h"     /* F0: the Carbon add-on cars' EE patches */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2733,7 +2734,7 @@ static void part_snd_update(const CarSfxListener *L, float ref)
    azimuth word, member +0x10, -> az_pan); its ControlClass output (CAR_SputOutput -> 0x47ccd0 -> +0xf8 ->
    UpdateMixerOutputs 0x45f760) is a mixer input the port's mixmap does
    not decode (GAPS). ---- */
-enum { AE_CALL, AE_LOAD, AE_STORE, AE_SETB, AE_ADD, AE_MUL, AE_MIN, AE_MAX };
+enum { AE_CALL, AE_LOAD, AE_STORE, AE_SETB, AE_ADD, AE_MUL, AE_MIN, AE_MAX, AE_SUB };
 typedef struct { unsigned char k, op; short imm; int at; } AeIns;
 #define AE_MAXINS 640
 /* one patch instance; the interpreter runs the one g_aep points at (g_sp
@@ -2746,6 +2747,7 @@ typedef struct {
     unsigned char *mem; int msize;
     const AeIns *ins; int nins;
     int ok, dead, idx, vscale, row, nply, ply[8], child, out, toggle, flag, set;
+    int cb;                     /* Carbon's sample lists: entry short +0 = the S10A sound (< 0 none) */
     unsigned loops;
     float tick;
     int vbase;
@@ -2814,7 +2816,8 @@ static int ae_player(unsigned char *s, int at, float ref)
                 k = k >= n ? n - 1 : k < 0 ? 0 : k;
                 const unsigned char *e = lst + 4 + 12 * k;
                 s[0x10] = e[0];
-                int clip = ae_i(e + 4), vol = 0x7fff, pm = 0x1000, az = 0;
+                int clip = ae_i(e + 4), vol = 0x7fff, pm = 0x1000, az = 0, bank = e[0] == 0;
+                if (g_sp.cb) { clip = (short)ae_h(e); bank = clip >= 0 && clip < 16; s[0x10] = bank ? 0 : 0xff; }
                 for (int o = 0; o < nopt; o++) {
                     unsigned char *op = s + 0x1c + 12 * o;
                     int x = ae_i(op + 8);
@@ -2823,13 +2826,13 @@ static int ae_player(unsigned char *s, int at, float ref)
                     else if (op[0] == 3) az = x;
                     ae_w(op + 4, x);
                 }
-                if (v && e[0] == 0 && clip > 0 && clip < 32) {   /* bank sound (0 = the null entry) */
+                if (v && bank && (g_sp.cb || (clip > 0 && clip < 32))) {   /* bank sound (0 = the null entry; Carbon: by S10A index) */
                     fx_start(v, g_sp.set, clip, audio_fx_loop(g_sp.set, clip), 0.0f, (float)pm / 4096.0f);
                     v->gain = fx_gain(vol, ref, 0.6f);
                     v->pan = az_pan((unsigned)az);
                     ae_w(s + 8, 1);
 #ifdef OPENUG2_SIM_PRE_H
-                    if (g_sp.vbase < 351 || getenv("OPENUG2_AIPATCH_LOG"))   /* sim test aid */
+                    if (g_sp.vbase < 351 || g_sp.cb || getenv("OPENUG2_AIPATCH_LOG"))   /* sim test aid */
                         printf("[patch %d] player %d sound %d pitch %d vol %d\n", g_sp.vbase, p, clip, pm, vol);
 #endif
                 } else { ae_w(s + 8, -1); s[0x10] = 0xff; }
@@ -3091,12 +3094,12 @@ static int ae_decode(const unsigned char *d, long len, int code, AeIns *out, int
             if (c[1] == 0xc6) esi += v;
             pc += c[0] == 0x83 ? 3 : 6; continue;
         }
-        if (c[0] == 0x89 || c[0] == 0x8b || c[0] == 0xc6 || c[0] == 0x03) {       /* eax <-> [esi+d], byte [esi+d], add eax,[esi+d] */
+        if (c[0] == 0x89 || c[0] == 0x8b || c[0] == 0xc6 || c[0] == 0x03 || c[0] == 0x2b) {   /* eax <-> [esi+d], byte [esi+d], add / sub eax,[esi+d] */
             int mod = c[1] >> 6, rm = c[1] & 7, reg = c[1] >> 3 & 7, dsp, l;
             if (rm != 6 || reg != 0 || mod == 3) break;
             dsp = mod == 0 ? 0 : mod == 1 ? (signed char)c[2] : AE_D32(pc + 2);
             l = 2 + (mod == 1 ? 1 : mod == 2 ? 4 : 0);
-            i->k = c[0] == 0x89 ? AE_STORE : c[0] == 0x8b ? AE_LOAD : c[0] == 0x03 ? AE_ADD : AE_SETB;
+            i->k = c[0] == 0x89 ? AE_STORE : c[0] == 0x8b ? AE_LOAD : c[0] == 0x03 ? AE_ADD : c[0] == 0x2b ? AE_SUB : AE_SETB;
             i->at = esi + dsp;
             if (c[0] == 0xc6) { i->imm = c[l]; l++; }
             n++; pc += l; continue;
@@ -3141,6 +3144,7 @@ static void ae_tick(float dt, float ref)
             case AE_STORE: ae_w(b + i->at, eax); break;
             case AE_SETB:  b[i->at] = (unsigned char)i->imm; break;
             case AE_ADD:   eax += ae_i(b + i->at); break;
+            case AE_SUB:   eax = (int)((unsigned)eax - (unsigned)ae_i(b + i->at)); break;
             case AE_MUL:   eax = (int)((unsigned)eax * (unsigned)ae_i(b + i->at)); break;
             case AE_MIN:   { int x = ae_i(b + i->at); if (!(eax < x)) eax = x; } break;
             case AE_MAX:   { int x = ae_i(b + i->at); if (!(eax > x)) eax = x; } break;
@@ -4426,6 +4430,127 @@ static void player_sputter(float dt, const CarSfxListener *L, float ref)
     g_sput_out = g_sp.out;                             /* -> +0xf8 (callback 0x472cd0) */
 }
 
+/* ---- F0: a Carbon add-on car's EE patches (NFSC 0x547b80 / 0x548090) ----
+   Two AEMS instances run beside the four Ginsu voices: CAR_ENG from car_<id>_eng_mb_ee.abk (the
+   engine collection's +0x124 id; inputs from SFXCTL_HybridNGEngine, Dual +0x28) and CAR from
+   car_<id>_exh_mb_ee.abk (the exhaust collection's; SFXCTL_HybridMotor, Dual +0x24). Each plays its
+   own S10A samples on 8 players (fx voices 587.. / 595..). Member data: 100 ints at state +0x28
+   (block +4..), made by 0x529090 / 0x527110 from both collections' +0x28..+0xb0 fields, refreshed
+   each frame by 0x548090: rpm = the controller's +0xb4, throttle x 10.24, volume = its +0x34 - 0x7fff,
+   +0x68 = its +0x70; the DMix / tunnel / view inputs at their neutral chase-view values. */
+#define AE_EE_MAXINS 2048   /* the Carbon patches run ~900 */
+static AeIns g_ee_ins[2][AE_EE_MAXINS];
+static AeCtx g_ee_ctx[2] = { { .vbase = 587, .set = AFX_EEENG }, { .vbase = 595, .set = AFX_EEEXH } };
+static int g_ee_blk[2][101];
+static void ee_free(int L)
+{
+    g_aep = &g_ee_ctx[L];
+    if (g_sp.mem) for (int p = 0; p < 8; p++) fx_stop(SPV(p));
+    free(g_sp.file); free(g_sp.mem);
+    int vb = g_sp.vbase, set = g_sp.set;
+    memset(&g_sp, 0, sizeof g_sp);
+    g_sp.vbase = vb; g_sp.set = set;
+    g_aep = &g_sp_ctx;
+    audio_load_ee_bank(set, NULL, 0);
+}
+void carsfx_player_ee(const char *carname)
+{
+    for (int L = 0; L < 2; L++) ee_free(L);
+    const AcHyb *h = carname ? addcar_hyb(carname) : NULL;
+    if (!h) return;
+    for (int L = 0; L < 2; L++) {
+        char path[512];
+        if (!addcar_ee_path(carname, L, path, sizeof path)) continue;
+        g_aep = &g_ee_ctx[L];
+        FILE *f = fopen(path, "rb");
+        if (f) {
+            fseek(f, 0, SEEK_END); g_sp.flen = ftell(f); fseek(f, 0, SEEK_SET);
+            g_sp.file = g_sp.flen > 0x100 ? (unsigned char *)malloc((size_t)g_sp.flen) : NULL;
+            if (g_sp.file && fread(g_sp.file, 1, (size_t)g_sp.flen, f) != (size_t)g_sp.flen) { free(g_sp.file); g_sp.file = NULL; }
+            fclose(f);
+        }
+        const unsigned char *d = g_sp.file;
+        long cls = -1;
+        if (d && !memcmp(d, "ABKC", 4)) {   /* the one class: CAR_ENG / CAR */
+            long t = ae_i(d + 0x38);
+            if (t > 0 && t + 16 <= g_sp.flen && ae_i(d + t) >= 1) cls = ae_i(d + t + 4);
+        }
+        const unsigned char *md = cls > 0 && cls + 0x60 <= g_sp.flen ? d + cls + 0x20 : NULL;
+        int code = md ? ae_i(md + 4) : 0, tmpl = md ? ae_i(md + 8) : 0, size = md ? ae_i(md + 0xc) : 0;
+        if (!md || code <= 0 || tmpl <= 0 || size <= 0x1c0 || tmpl + size > g_sp.flen || md[0] < 1 || md[0] > 8 ||
+            !(g_sp.mem = (unsigned char *)malloc((size_t)size))) {
+            printf("[ee] %s: no usable patch\n", path);
+            g_aep = &g_sp_ctx; continue;
+        }
+        memcpy(g_sp.mem, d + tmpl, (size_t)size);
+        g_sp.msize = size; g_sp.cb = 1; g_sp.row = tmpl;   /* row: the template (the instance is remade from it) */
+        g_sp.nply = md[0];
+        for (int p = 0; p < g_sp.nply; p++) g_sp.ply[p] = ae_i(md + 0x18 + 4 * p) - 0x18;
+        g_sp.ins = g_ee_ins[L];
+        g_sp.nins = ae_decode(d, g_sp.flen, code, g_ee_ins[L], AE_EE_MAXINS);
+        g_sp.ok = g_sp.nins > 0 && ae_ops_ok(g_ee_ins[L], g_sp.nins, size);
+        int ns = audio_load_ee_bank(g_sp.set, d, g_sp.flen);
+        /* the creation-time member data (both collections' fields) */
+        int *b = g_ee_blk[L];
+        memset(g_ee_blk[L], 0, sizeof g_ee_blk[L]);
+        const int *e0 = h->l[0].ee, *e1 = h->l[1].ee;   /* +0x28..+0x70 = 0..18, +0x74..+0x90 = 19..26, +0x94..+0xb0 = 27..34 */
+        b[1] = h->l[L].id;
+        b[0x34 / 4] = 1;                                /* Dual +0x2c (0x5401a0: 1) */
+        for (int k = 0; k < 19; k++) { b[0x7c / 4 + k] = e0[k]; b[0xc8 / 4 + k] = e1[k]; }
+        for (int k = 0; k < 8; k++) { b[0x114 / 4 + k] = e0[27 + k]; b[0x134 / 4 + k] = e1[27 + k]; b[0x174 / 4 + k] = e1[19 + k]; }
+        b[0x154 / 4] = e1[19];
+        for (int k = 0; k < 7; k++) b[0x158 / 4 + k] = e0[20 + k];
+        g_sp.dead = !g_sp.ok; g_sp.tick = 0.02f;
+        printf("[ee] %s: %d instructions, %d players, %d sounds%s\n", path, g_sp.nins, g_sp.nply, ns, g_sp.ok ? "" : " (not usable)");
+        g_aep = &g_sp_ctx;
+    }
+}
+static void player_ee(float dt, const CarSfxListener *L, float ref)
+{
+    for (int k = 0; k < 2; k++) {
+        g_aep = &g_ee_ctx[k];
+        int rpm, thr, vol, o70;
+        if (!g_sp.ok || g_sp.dead || !audio_hyb_ee(k, &rpm, &thr, &vol, &o70)) { g_aep = &g_sp_ctx; continue; }
+        if (!L->pwheels) {   /* no car on the road (front end, loading): the players pause there, as CAR_Sputter's */
+            for (int p = 0; p < g_sp.nply; p++) if (SPV(p)->on) fx_stop(SPV(p));
+            if (!g_sp.flag) memcpy(g_sp.mem, g_sp.file + g_sp.row, (size_t)g_sp.msize);   /* a fresh instance on the way back */
+            g_sp.flag = 1;
+            g_aep = &g_sp_ctx; continue;
+        }
+        if (g_sp.flag) {   /* back on the road: the new instance's first pass runs now */
+            g_sp.flag = 0; g_sp.tick = 0.02f;
+        }
+        int *b = g_ee_blk[k];
+        rpm = rpm < 0 ? 0 : rpm > 10000 ? 10000 : rpm;
+        thr = thr < 0 ? 0 : thr > 0x400 ? 0x400 : thr;
+        vol = (((vol * 0x7fff >> 15) * 0x7fff >> 15) * 0x7fff >> 15) - 0x7fff;
+        vol = vol < -0x7fff ? -0x7fff : vol > 0 ? 0 : vol;
+        b[2] = rpm;
+        b[0x68 / 4] = (o70 * 0x7fff >> 15) * 0x7fff >> 15;
+        b[0x44 / 4] = 0;                                /* the DMix pitch offset at 1.0 */
+        b[0x5c / 4] = 0; b[100 / 4] = 0;
+        if (k == 0) {   /* CAR_ENG (0x548090's param_1[10] block) */
+            b[3] = thr; b[5] = vol;
+            b[0x48 / 4] = 150;                          /* SFXCTL_Engine +300 (0x507e9a; no other writer) */
+            b[0x40 / 4] = 0; b[0x38 / 4] = 0; b[0x3c / 4] = 0;   /* not view 3/4; no tunnel */
+            b[0x58 / 4] = 24000;                        /* min(DMix lowpass, SFXCTL_Engine +0x134) */
+        } else {        /* CAR (param_1[9]) */
+            b[4] = thr; b[6] = vol;
+            b[0x74 / 4] = 0x7fff; b[0x6c / 4] = 0; b[0x70 / 4] = 0;
+            b[0x78 / 4] = 24000;
+        }
+        for (int i = 0x7c / 4; i <= 0xc4 / 4; i++) b[i] = b[i] < 0 ? 0 : b[i] > 10000 ? 10000 : b[i];
+        unsigned char *m = g_sp.mem + 0x18 + 0x24;
+        for (int i = 1; i <= 100; i++) ae_w(m + 4 * i, b[i]);
+        ae_tick(dt, ref);
+#ifdef OPENUG2_SIM_PRE_H
+        static float lg[2];
+        if ((lg[k] += dt) >= 1.0f) { lg[k] = 0.0f; printf("[ee] %d: rpm %d thr %d vol %d +68 %d\n", k, rpm, thr, vol, b[0x68 / 4]); }
+#endif
+        g_aep = &g_sp_ctx;
+    }
+}
+
 void carsfx_update(float dt, const CarSfxListener *L, const CarSfxCar *ai, int nai,
                    const CarSfxCar *tr, int ntr)
 {
@@ -4534,6 +4659,7 @@ void carsfx_update(float dt, const CarSfxListener *L, const CarSfxCar *ai, int n
     part_snd_update(L, ref);                            /* EAXCommon::Update 0x4815b0 */
     player_skid(dt, L, ref);                            /* CARSFX_Skids on the player's car */
     player_sputter(dt, L, ref);
+    player_ee(dt, L, ref);
     player_swtn(dt, L, ref);
     player_weather(dt, L, ref);   /* CARSFX_Rain, CARSFX_WindWeather */
     player_planes(dt, L, ref);    /* CSTATEMGR_Planes, SFXObj_Plane */

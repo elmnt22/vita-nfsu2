@@ -114,6 +114,9 @@ float carsfx_slot_rpm(int slot, int max);
    row's engine class + the race's drift flag) (inside audio_hold or
    before audio_init). Returns 1 when the patch loaded. */
 int  carsfx_player_car(const char *dataroot, int row);
+/* F0: a Carbon add-on car's two EE patches (CAR_ENG / CAR) and their sample banks; any other car
+   frees them. Outside audio_hold. */
+void carsfx_player_ee(const char *carname);
 /* the SOUND/TURBO banks the AI racers need (0x7f3338 indexes, one per
    distinct bank); valid after carsfx_race_begin. Returns how many. */
 int  carsfx_ai_turbo_banks(int tbank[CARSFX_AI_MAX]);
