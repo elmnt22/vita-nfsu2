@@ -1281,6 +1281,7 @@ finish:
 static RsSec *g_grave[RS_GRAVE];
 static int g_ngrave, rs_grave_on = -1;
 static long rs_st_grave;            /* sections freed later (stats) */
+static long g_st_ahead;             /* predicted-zone lists added to the main view (stats) */
 static void rs_grave_free(RsSec *c) {
     while (c->cp_state == 1 && !vita_copy_passed(c->cp_mark)) SDL_Delay(0);
     rs_sec_free_all(c);
@@ -2140,6 +2141,70 @@ int rstream_draw(const RsDrawCtx *c) {
         }
     } else
         for (int n = 1; n < 2600 && nl < 160; n++) if (g_hdr[n] && n % 100 < 10) list[nl++] = g_hdr[n];
+    /* MW/Carbon cities, main view: the predicted zone's list too (the zone the
+       eye reaches in 1.5 s, whose sections the streamer already wants). The
+       data's lists leave out pieces just past a zone's edge, so they popped in
+       as the eye crossed it -- Palmont's overpass at (2331, 1184), user 11-29.
+       Frustum culling still applies. ux0:data/NFSU2/rsnoahead.txt = the
+       eye's zone only (Bayview always). */
+    {   static int ahead_on = -1;
+        if (ahead_on < 0) {
+            FILE *f = fopen("ux0:data/NFSU2/rsnoahead.txt", "rb");
+            ahead_on = !(f || getenv("OPENUG2_RSNOAHEAD"));
+            if (f) fclose(f);
+        }
+        /* every predicted zone since the eye entered its zone stays drawn
+           until the eye's zone changes: a prediction that flips back (a turn
+           at a junction) must not take pieces away again */
+        static int az[4], naz, az_zone;
+        int pz = g.pzone;
+        if (!aux) {
+            if (zone != az_zone) { naz = 0; az_zone = zone; }
+            if (ahead_on && g.xp && zone && pz && pz != zone && g.drv[pz]) {
+                int have = 0;
+                for (int i = 0; i < naz && !have; i++) have = az[i] == pz;
+                if (!have) {
+                    if (naz == 4) { memmove(az, az + 1, 3 * sizeof *az); naz = 3; }
+                    az[naz++] = pz;
+                }
+            }
+        }
+        for (int a = 0; !aux && a < naz; a++) {
+            const RsDriv *dv = g.drv[az[a]]; int added = 0;
+            for (int j = 0; dv && j < dv->n && nl < 160; j++) {
+                int n = dv->v[j];
+                if (n <= 0 || n >= RS_NUM || !g_hdr[n] || (n >= 2600 && n < 2700)) continue;
+                int dup = 0;
+                for (int i = 0; i < nl && !dup; i++) dup = list[i] == g_hdr[n];
+                if (!dup) { list[nl++] = g_hdr[n]; added++; }
+            }
+            g_st_ahead += added;
+        }
+    }
+#ifdef OPENUG2_SIM_PRE_H
+    if (!aux) {   /* test aid: the draw zone and its list as they change */
+        static int lz = -1;
+        if (zone != lz) {
+            int vn = zone && g.drv[zone] ? g.drv[zone]->n : -1, miss = 0;
+            if (vn > 0) for (int j = 0; j < vn; j++) { int n = g.drv[zone]->v[j]; if (n > 0 && n < RS_NUM && !g_hdr[n]) miss++; }
+            printf("rstream draw zone %d -> %d at (%.1f %.1f): list %d sections, %d not loaded, %d drawn lists\n",
+                   lz, zone, c->cam[0], c->cam[1], vn, miss, nl);
+            if (vn > 0) { printf("  list:"); for (int j = 0; j < vn; j++) printf(" %d", g.drv[zone]->v[j]); printf("\n"); }
+            for (int i = 0; i < g.nbnd; i++)
+                if (rs_inside(&g.bnd[i], c->cam[0], c->cam[1]))
+                    printf("  inside boundary %d (order %d), list %d\n", g.bnd[i].number, i,
+                           g.drv[g.bnd[i].number] ? g.drv[g.bnd[i].number]->n : -1);
+            for (int j = 0; vn > 0 && j < vn; j++) {
+                int n = g.drv[zone]->v[j];
+                if (n <= 0 || n >= RS_NUM || g_hdr[n]) continue;
+                int si = g.secof[n]; const RsSec *S = si >= 0 ? &g.sec[si] : NULL;
+                printf("  not drawn: %d %s state %d wanted %d size %ld\n", n, S ? S->name : "(none)",
+                       S ? S->state : -9, S ? S->wanted : -9, S ? S->size : 0L);
+            }
+            lz = zone;
+        }
+    }
+#endif
     for (int i = 0; i < nl; i++) rs_tree_cull(&K, list[i]);
     Uint64 t1 = SDL_GetPerformanceCounter();
 
@@ -2388,8 +2453,9 @@ int rstream_draw(const RsDrawCtx *c) {
                g.st_cull[7] / F, g.st_cull[6] / F, g.st_cull[0] / F, g.st_cull[1] / F, g.st_cull[2] / F, g.st_cull[3] / F, g.st_cull[4] / F, g.st_cull[5] / F, g_st_mtxsw / F, g_st_texsw / F, g_st_ident / F,
                nwant, nact, nbuilt, nq, nmiss, g.st_unload, gpu / 1024, ntex, g.st_tex_up, g.tex_gpu / 1024);
         g.st_draws = g.st_inst = g.st_frames = 0; memset(g.st_cull, 0, sizeof g.st_cull);
-        printf("rstream: decoded backlog %ld KB now, %ld KB peak, worker waited %ld ms, %ld uploads from loading frames\n",
-               g.dec_bytes / 1024, g.dec_peak / 1024, g.st_dec_wait_ms, g.st_pump_up);
+        printf("rstream: decoded backlog %ld KB now, %ld KB peak, worker waited %ld ms, %ld uploads from loading frames, %.1f predicted-zone lists/frame drawn\n",
+               g.dec_bytes / 1024, g.dec_peak / 1024, g.st_dec_wait_ms, g.st_pump_up, g_st_ahead / F);
+        g_st_ahead = 0;
         printf("rstream: worst frame of the last %d: update %.1f ms (wanted %.1f, textures %.1f, zones %.1f, unloads %.1f, one section upload %.1f ms), draw %.1f ms (cull %.1f) | sections through the copy worker %ld, freed later %ld (%d waiting) | worst texture %.1f ms (%c %dx%d: prep %.1f teximage %.1f mipmaps %.1f), %ld over 4 ms\n",
                (int)F, rs_worst_upd, rs_worst_part[0], rs_worst_part[1], rs_worst_part[2], rs_worst_part[3], rs_worst_act, rs_worst_draw, rs_worst_cull, rs_st_async, rs_st_grave, g_ngrave,
                rs_worst_tex, rs_worst_tex_kind, rs_worst_tex_w, rs_worst_tex_h, rs_worst_tex_part[0], rs_worst_tex_part[1], rs_worst_tex_part[2], rs_st_slowtex);
