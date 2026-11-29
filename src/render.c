@@ -2741,11 +2741,14 @@ void render_prev_mask(const float r[4]) {
 }
 int render_prev_valid(void) { return g_prev.valid; }
 /* render_scene_end: last frame's picture at reflection size */
+static int g_bsmall;      /* bloom chain at 240x136 from the capture (bloom_setup) */
+static int g_prev_fresh;  /* g_prev.tex holds this frame (prev_capture), for the bloom */
 static void prev_capture(GpuMesh *quad) {
     /* the copy taken now carries this frame's arrows: their rectangle goes with it */
     memcpy(g_prev.mask, g_prev.mask_next, sizeof g_prev.mask);
     g_prev.mask_next[0] = g_prev.mask_next[1] = 2.0f; g_prev.mask_next[2] = g_prev.mask_next[3] = -2.0f;
-    if (!g_prev.want || g_prev.failed || !quad || !g_scene.tex) return;
+    g_prev_fresh = 0;
+    if ((!g_prev.want && !g_bsmall) || g_prev.failed || !quad || !g_scene.tex) return;
     if (!g_prev.fbo) {
         g_prev.w = 240; g_prev.h = 136;
         glGenTextures(1, &g_prev.tex);
@@ -2783,6 +2786,7 @@ static void prev_capture(GpuMesh *quad) {
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g_scene.tex);
     draw_gpumesh(quad);
     g_prev.valid = 1;
+    g_prev_fresh = 1;
 }
 /* Into the bound reflection target (render_refl_begin). VP = projection x
    view, column-major; only its rotation part is used (rays, not points). */
@@ -3399,8 +3403,20 @@ static int bloom_setup(int sw, int sh) {
     {   FILE *fb = fopen("ux0:data/NFSU2/bloomfull.txt", "rb");
         if (fb) { fclose(fb); full = 1; } }
     if (getenv("OPENUG2_BLOOMFULL")) full = 1;   /* the sim */
+    /* 11-29 (perf review D): at native the chain runs at 240x136 and reads
+       the screen reflection's 240x136 box-filtered copy of the frame
+       (prev_capture) instead of the 960x544 frame; the taps keep the
+       360x204 spacing in screen terms, so the glow covers the same area.
+       bloom360.txt: 360x204 from the frame, as before. */
+    int b360 = 0;
+    {   FILE *fb = fopen("ux0:data/NFSU2/bloom360.txt", "rb");
+        if (fb) { fclose(fb); b360 = 1; } }
+    if (getenv("OPENUG2_BLOOM360")) b360 = 1;
+    g_bsmall = 0;
     if (full || sw / 2 < 360) { g_bloom.w = sw / 2; g_bloom.h = sh / 2; }
+    else if (!b360 && sw >= 960) { g_bloom.w = 240; g_bloom.h = 136; g_bsmall = 1; }
     else { g_bloom.w = 360; g_bloom.h = 204; }
+    printf("bloom chain: %dx%d%s\n", g_bloom.w, g_bloom.h, g_bsmall ? " from the 240x136 frame copy (bloom360.txt = 360x204)" : "");
     for (int i = 0; i < 4; i++) {
         if (!bloom_target(i)) return 0;
     }
@@ -3539,6 +3555,12 @@ static int bloom_composite_(GpuMesh *quad, int sw, int sh) {
     enum { A, B };
     int prev = 2 + g_bloom.cur, next = 2 + (g_bloom.cur ^ 1);
     float tx = 1.0f / (float)g_bloom.w, ty = 1.0f / (float)g_bloom.h;
+    GLuint src = g_scene.tex;   /* what the first passes read */
+    if (g_bsmall) {
+        tx = 1.0f / 360.0f; ty = 1.0f / 204.0f;   /* the 360x204 tap spacing */
+        if (g_prev_fresh) src = g_prev.tex;
+    }
+    g_prev_fresh = 0;
 #ifdef __vita__
     extern int vita_probe_skip;                         /* GPU probe pass 9 */
     if (vita_probe_skip == 9) { next = prev; goto composite; }
@@ -3550,7 +3572,7 @@ static int bloom_composite_(GpuMesh *quad, int sw, int sh) {
         glUseProgram(g_bloom.sob);
         glUniform2f(g_bloom.sob_step, tx, 0.0f);
         glUniform1f(glGetUniformLocation(g_bloom.sob, "uObOfs"), ob_ofs);
-        bloom_pass(A, g_bloom.sob, g_scene.tex, quad);            /* overbright + H */
+        bloom_pass(A, g_bloom.sob, src, quad);            /* overbright + H */
         glUseProgram(g_bloom.sblur);
         glUniform2f(g_bloom.sblur_step, 0.0f, ty);
         bloom_pass(B, g_bloom.sblur, g_bloom.tex[A], quad);       /* V */
@@ -3560,7 +3582,7 @@ static int bloom_composite_(GpuMesh *quad, int sw, int sh) {
         glUniform2f(g_bloom.sglow_step, 0.0f, ty);
         glUniform1f(glGetUniformLocation(g_bloom.sglow, "uSub"), sub);
         glUniform1f(glGetUniformLocation(g_bloom.sglow, "uAdd"), add);
-        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, g_scene.tex);
+        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, src);
         glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, g_bloom.tex[prev]);
         bloom_pass(next, g_bloom.sglow, g_bloom.tex[A], quad);    /* V + subtract + glow */
         g_bloom.cur ^= 1;
@@ -3570,12 +3592,12 @@ static int bloom_composite_(GpuMesh *quad, int sw, int sh) {
         glUseProgram(g_bloom.obblur);
         glUniform2f(g_bloom.obblur_step, tx, ty);
         glUniform1f(glGetUniformLocation(g_bloom.obblur, "uObOfs"), ob_ofs);
-        bloom_pass(A, g_bloom.obblur, g_scene.tex, quad);   /* overbright + H + V */
+        bloom_pass(A, g_bloom.obblur, src, quad);   /* overbright + H + V */
         glUseProgram(g_bloom.glow2);
         glUniform2f(g_bloom.glow2_step, tx, ty);
         glUniform1f(glGetUniformLocation(g_bloom.glow2, "uSub"), sub);
         glUniform1f(glGetUniformLocation(g_bloom.glow2, "uAdd"), add);
-        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, g_scene.tex);
+        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, src);
         glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, g_bloom.tex[prev]);
         bloom_pass(next, g_bloom.glow2, g_bloom.tex[A], quad);  /* H + V + glow */
         g_bloom.cur ^= 1;
@@ -3583,7 +3605,7 @@ static int bloom_composite_(GpuMesh *quad, int sw, int sh) {
     }
     glUseProgram(g_bloom.ob);
     glUniform1f(glGetUniformLocation(g_bloom.ob, "uObOfs"), ob_ofs);
-    bloom_pass(A, g_bloom.ob, g_scene.tex, quad);
+    bloom_pass(A, g_bloom.ob, src, quad);
     glUseProgram(g_bloom.blur);
     glUniform2f(g_bloom.blur_step, tx, 0.0f);
     bloom_pass(B, g_bloom.blur, g_bloom.tex[A], quad);     /* H */
@@ -3596,7 +3618,7 @@ static int bloom_composite_(GpuMesh *quad, int sw, int sh) {
     glUniform2f(g_bloom.glow_step, 0.0f, ty);
     glUniform1f(glGetUniformLocation(g_bloom.glow, "uSub"), sub);
     glUniform1f(glGetUniformLocation(g_bloom.glow, "uAdd"), add);
-    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, g_scene.tex);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, src);
     glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, g_bloom.tex[prev]);
     bloom_pass(next, g_bloom.glow, g_bloom.tex[B], quad);
     g_bloom.cur ^= 1;
@@ -3611,7 +3633,7 @@ composite:;  /* screen = treatment(dof(scene)) + G */
     if (dof && g_bloom.sblur) {   /* the same blur as separable non-dependent passes */
         glUseProgram(g_bloom.sblur);
         glUniform2f(g_bloom.sblur_step, tx, 0.0f);
-        bloom_pass(DB, g_bloom.sblur, g_scene.tex, quad);          /* box + H */
+        bloom_pass(DB, g_bloom.sblur, src, quad);          /* box + H */
         glUniform2f(g_bloom.sblur_step, 0.0f, ty);
         bloom_pass(DA, g_bloom.sblur, g_bloom.tex[DB], quad);      /* V */
         glUniform2f(g_bloom.sblur_step, tx, 0.0f);
@@ -3621,7 +3643,7 @@ composite:;  /* screen = treatment(dof(scene)) + G */
     } else if (dof) {
         glUseProgram(g_bloom.dofblur);
         glUniform2f(g_bloom.dofblur_step, tx, ty);
-        bloom_pass(DB, g_bloom.dofblur, g_scene.tex, quad);
+        bloom_pass(DB, g_bloom.dofblur, src, quad);
         bloom_pass(DA, g_bloom.dofblur, g_bloom.tex[DB], quad);
     }
     /* speed blur (0x5cc460): B = the frame's 4 taps at o, A = B's at 4o,
@@ -3635,7 +3657,7 @@ composite:;  /* screen = treatment(dof(scene)) + G */
         const float *o = g_speed.o;
         glUseProgram(g_bloom.speed);
         glUniform4f(g_bloom.speed_ofs, o[0], o[1], o[2], o[3]);
-        bloom_pass(B, g_bloom.speed, g_scene.tex, quad);
+        bloom_pass(B, g_bloom.speed, src, quad);
         glUniform4f(g_bloom.speed_ofs, 4.0f * o[0], 4.0f * o[1], 4.0f * o[2], 4.0f * o[3]);
         bloom_pass(A, g_bloom.speed, g_bloom.tex[B], quad);
         speed = (float)(int)(fminf(g_speed.k, 1.0f) * 255.0f) / 255.0f;
