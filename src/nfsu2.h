@@ -3145,16 +3145,25 @@ static void n2_car_attach_spoiler(const unsigned char *d,long len,N2Scene *s) {
     float t[16];
     if(n2_car_socket(d,len,s,0xc93b73fdu,t)!=1)return;
     for(int i=0;i<s->count;i++)
-        if(s->meshes[i].car_part==N2_PART_SPOILER+1)
+        if(s->meshes[i].car_part==N2_PART_SPOILER+1) {
+            /* MW/Carbon spoilers (World Expansion: Cars) mix the wing at the origin with
+               slices already in place on the trunk; UG2's are all at the origin */
+            float bb[6]; n2_mesh_bbox(s->meshes+i,bb);
+            if(fabsf(0.5f*(bb[0]+bb[1]))>1.0f)continue;
             n2_car_transform(s->meshes+i,t,0);
+        }
 }
 
+/* 1 while an add-on car (World Expansion: Cars, carconv output) loads: its slices keep only
+   the vertices they use (one MW/Carbon object stream is shared by many material slices) */
+static int n2_car_compact;
 static int n2_load_car_colored(const unsigned char *d, long len, N2Scene *scene,
                        const uint32_t *keys, int nkeys, const N2CarConfig *cfg,
                        int prelight) {
     static const N2CarConfig stock = {0};
     if (!cfg) cfg = &stock;
     memset(scene, 0, sizeof(*scene));
+    scene->compact = (unsigned char)(n2_car_compact != 0);
     n2_walk_car(d, 0, len, scene, keys, nkeys, cfg, prelight);
     n2_car_apply_config(scene, cfg);   /* aftermarket parts shadow stock ones */
     n2_car_dedupe_lod(scene);          /* collapse each LOD family to its best tier */

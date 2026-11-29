@@ -1,0 +1,36 @@
+/* carprobe -- load one car GEOMETRY.BIN through the port's own car parser
+ * (n2_load_car, stock config) and list what it would draw. Used to check
+ * carconv output (World Expansion: Cars) against a native UG2 car.
+ * usage: carprobe GEOMETRY.BIN [TEXTURES.BIN] */
+#include "../src/nfsu2.h"
+#include <stdio.h>
+
+int main(int argc, char **argv) {
+    if (argc < 2) { fprintf(stderr, "usage: %s GEOMETRY.BIN [TEXTURES.BIN]\n", argv[0]); return 2; }
+    long len = 0, tl = 0;
+    unsigned char *d = n2_read_file(argv[1], &len);
+    if (!d) { fprintf(stderr, "cannot read %s\n", argv[1]); return 1; }
+    uint32_t keys[2048]; int nk = 0;
+    if (argc > 2) {
+        unsigned char *t = n2_read_file(argv[2], &tl);
+        if (t) nk = n2_car_tex_keys(t, tl, keys, 2048);
+    }
+    N2Scene s;
+    n2_car_compact = getenv("CARPROBE_NATIVE") == NULL;
+    int n = n2_load_car(d, len, &s, nk ? keys : NULL, nk, NULL);
+    long tris = 0, verts = 0; int notex = 0;
+    float bb[6] = { 1e9f, -1e9f, 1e9f, -1e9f, 1e9f, -1e9f };
+    for (int i = 0; i < s.count; i++) {
+        N2Mesh *m = s.meshes + i;
+        tris += m->nidx / 3; verts += m->nverts;
+        if (!m->texkey) notex++;
+        float mb[6]; n2_mesh_bbox(m, mb);
+        for (int k = 0; k < 6; k += 2) { if (mb[k] < bb[k]) bb[k] = mb[k]; if (mb[k+1] > bb[k+1]) bb[k+1] = mb[k+1]; }
+        if (getenv("CARPROBE_ALL") || mb[0] < -2.6f || mb[1] > 2.6f)
+            printf("  %3d %-28.28s tris %5d lod %d part %d mount %d mat %08x tex %08x\n", i, m->aname, m->nidx / 3,
+                   m->lodtag, m->car_part, m->car_mount, m->car_material, m->texkey);
+    }
+    printf("%s: %d meshes, %ld tris, %ld verts, %d without texture key, %d TPK keys; box x %.2f..%.2f y %.2f..%.2f z %.2f..%.2f\n",
+           argv[1], n, tris, verts, notex, nk, bb[0], bb[1], bb[2], bb[3], bb[4], bb[5]);
+    return 0;
+}
