@@ -222,6 +222,98 @@ static const char *car_dir(const char *car)
     return dir[i];
 }
 
+/* ---- stance ----
+   Each car's wheels where its own game puts them: x and the tyre's outer face y per wheel from
+   the source game's ecar TireOffsets (attributes.bin; FL FR RR RL like GLOBALB's rows, the outer
+   face matching the record's +0x1c -- 1-2 cm inside the fender). The height is UG2's: its cars
+   stand 0.15-0.18 m from body bottom to ground (median 0.16, measured on 13 retail cars), so the
+   model origin goes 0.16 m above the stock body's lowest point, then up until every tyre clears
+   its arch by 1 cm or down (to no less than 0.10 m) until the closest is within 7 cm (arches by
+   ray casts on the converted body). Radius / half width are the converted tyre mesh's, which is
+   what gets drawn (the source games scale one tyre mesh per wheel; UG2 does not). */
+typedef struct { const char *name; float w[4][2]; float hubz, r, hw; } AcStance;
+static const AcStance k_stance[] = {
+    { "300C", { { 1.6700f, 0.9200f }, { 1.6700f, -0.9200f }, { -1.3800f, -0.9300f }, { -1.3800f, 0.9300f } }, 0.2124f, 0.3682f, 0.1427f },  /* clearance 0.160 */
+    { "911GT2", { { 1.1300f, 0.8500f }, { 1.1300f, -0.8500f }, { -1.2200f, -0.9000f }, { -1.2200f, 0.9000f } }, 0.1265f, 0.3160f, 0.1127f },  /* clearance 0.160 */
+    { "911TURBO", { { 1.1300f, 0.8500f }, { 1.1300f, -0.8500f }, { -1.2200f, -0.9000f }, { -1.2200f, 0.9000f } }, 0.1265f, 0.3160f, 0.1155f },  /* clearance 0.160 */
+    { "997GT3RS", { { 1.1800f, 0.8500f }, { 1.1800f, -0.8500f }, { -1.1600f, -0.9100f }, { -1.1600f, 0.9100f } }, 0.1169f, 0.3289f, 0.1260f },  /* clearance 0.144 */
+    { "997S", { { 1.1800f, 0.8500f }, { 1.1800f, -0.8500f }, { -1.1600f, -0.8900f }, { -1.1600f, 0.8900f } }, 0.1292f, 0.3115f, 0.1251f },  /* clearance 0.100 */
+    { "997TT", { { 1.1700f, 0.8550f }, { 1.1700f, -0.8550f }, { -1.1600f, -0.9150f }, { -1.1600f, 0.9150f } }, 0.1178f, 0.3316f, 0.1206f },  /* clearance 0.148 */
+    { "A4", { { 1.3400f, 0.8600f }, { 1.3400f, -0.8600f }, { -1.2750f, -0.8500f }, { -1.2750f, 0.8500f } }, 0.1218f, 0.3222f, 0.1224f },  /* clearance 0.160 */
+    { "BMWM3", { { 1.6150f, 0.8800f }, { 1.6150f, -0.8800f }, { -1.1200f, -0.8900f }, { -1.1200f, 0.8900f } }, 0.1642f, 0.3306f, 0.1125f },  /* clearance 0.160 */
+    { "BMWM3GTR", { { 1.6150f, 0.8800f }, { 1.6150f, -0.8800f }, { -1.1200f, -0.8900f }, { -1.1200f, 0.8900f } }, 0.1629f, 0.3290f, 0.1134f },  /* clearance 0.160 */
+    { "BMWM3GTRE46", { { 1.6000f, 0.9100f }, { 1.6000f, -0.9100f }, { -1.1300f, -0.9100f }, { -1.1300f, 0.9100f } }, 0.1935f, 0.3209f, 0.1451f },  /* clearance 0.114 */
+    { "BRERA", { { 1.2150f, 0.9100f }, { 1.2150f, -0.9100f }, { -1.3200f, -0.9000f }, { -1.3200f, 0.9000f } }, 0.1946f, 0.3359f, 0.1100f },  /* clearance 0.160 */
+    { "CAMARO", { { 1.4100f, 0.9300f }, { 1.4100f, -0.9300f }, { -1.3400f, -0.9300f }, { -1.3400f, 0.9300f } }, 0.1392f, 0.3309f, 0.1229f },  /* clearance 0.192 */
+    { "CAMARON", { { 1.4700f, 0.9500f }, { 1.4700f, -0.9500f }, { -1.3400f, -0.9500f }, { -1.3400f, 0.9500f } }, 0.0955f, 0.3695f, 0.1414f },  /* clearance 0.198 */
+    { "CARRERAGT", { { 1.2050f, 0.9200f }, { 1.2050f, -0.9200f }, { -1.4800f, -0.9600f }, { -1.4800f, 0.9600f } }, 0.1558f, 0.3376f, 0.1382f },  /* clearance 0.160 */
+    { "CAYMANS", { { 1.0000f, 0.8500f }, { 1.0000f, -0.8500f }, { -1.4100f, -0.9000f }, { -1.4100f, 0.9000f } }, 0.1285f, 0.3227f, 0.1452f },  /* clearance 0.155 */
+    { "CCX", { { 1.2650f, 0.9600f }, { 1.2650f, -0.9600f }, { -1.3950f, -0.9900f }, { -1.3950f, 0.9900f } }, 0.1688f, 0.3273f, 0.1364f },  /* clearance 0.158 */
+    { "CHALLENGER71", { { 1.4800f, 0.8600f }, { 1.4800f, -0.8600f }, { -1.4000f, -0.8900f }, { -1.4000f, 0.8900f } }, 0.0325f, 0.3199f, 0.1141f },  /* clearance 0.262 */
+    { "CHALLENGERN", { { 1.5300f, 0.9300f }, { 1.5300f, -0.9300f }, { -1.4300f, -0.9400f }, { -1.4300f, 0.9400f } }, 0.0895f, 0.3763f, 0.1450f },  /* clearance 0.185 */
+    { "CHARGER06", { { 1.6200f, 0.9200f }, { 1.6200f, -0.9200f }, { -1.4350f, -0.9300f }, { -1.4350f, 0.9300f } }, 0.2099f, 0.3743f, 0.1104f },  /* clearance 0.160 */
+    { "CHARGER69", { { 1.6400f, 0.8900f }, { 1.6400f, -0.8900f }, { -1.3200f, -0.9200f }, { -1.3200f, 0.9200f } }, 0.0668f, 0.3199f, 0.1141f },  /* clearance 0.243 */
+    { "CHEVELLE", { { 1.4650f, 0.9300f }, { 1.4650f, -0.9300f }, { -1.3500f, -0.9300f }, { -1.3500f, 0.9300f } }, 0.1120f, 0.3199f, 0.1195f },  /* clearance 0.209 */
+    { "CLIO", { { 1.1750f, 0.8500f }, { 1.1750f, -0.8500f }, { -1.3500f, -0.8500f }, { -1.3500f, 0.8500f } }, 0.1409f, 0.3161f, 0.1040f },  /* clearance 0.160 */
+    { "CLK500", { { 1.5800f, 0.8500f }, { 1.5800f, -0.8500f }, { -1.1500f, -0.8500f }, { -1.1500f, 0.8500f } }, 0.1263f, 0.3286f, 0.1142f },  /* clearance 0.185 */
+    { "COBALTSS", { { 1.3300f, 0.8400f }, { 1.3300f, -0.8400f }, { -1.2900f, -0.8350f }, { -1.2900f, 0.8350f } }, 0.1429f, 0.3224f, 0.1099f },  /* clearance 0.160 */
+    { "CORVETTE", { { 1.3100f, 0.9000f }, { 1.3100f, -0.9000f }, { -1.3700f, -0.9000f }, { -1.3700f, 0.9000f } }, 0.1299f, 0.3328f, 0.1153f },  /* clearance 0.147 */
+    { "CORVETTEC6R", { { 1.3100f, 0.9300f }, { 1.3100f, -0.9300f }, { -1.3800f, -0.9300f }, { -1.3800f, 0.9300f } }, 0.1427f, 0.3196f, 0.1181f },  /* clearance 0.139 */
+    { "CORVETTEZ06", { { 1.3100f, 0.9400f }, { 1.3100f, -0.9400f }, { -1.3700f, -0.9800f }, { -1.3700f, 0.9800f } }, 0.1573f, 0.3158f, 0.1372f },  /* clearance 0.156 */
+    { "CTS", { { 1.5600f, 0.8800f }, { 1.5600f, -0.8800f }, { -1.3200f, -0.8800f }, { -1.3400f, 0.8800f } }, 0.1287f, 0.3185f, 0.1323f },  /* clearance 0.160 */
+    { "CUDA", { { 1.4500f, 0.9000f }, { 1.4500f, -0.9000f }, { -1.3400f, -0.9200f }, { -1.3400f, 0.9200f } }, 0.0816f, 0.3199f, 0.1141f },  /* clearance 0.213 */
+    { "DB9", { { 1.4000f, 0.9100f }, { 1.4000f, -0.9100f }, { -1.3500f, -0.9200f }, { -1.3500f, 0.9200f } }, 0.1615f, 0.3253f, 0.1293f },  /* clearance 0.160 */
+    { "ECLIPSEGT", { { 1.2800f, 0.9000f }, { 1.2800f, -0.9000f }, { -1.3000f, -0.9100f }, { -1.3000f, 0.9100f } }, 0.1316f, 0.3183f, 0.1148f },  /* clearance 0.160 */
+    { "ELISE", { { 1.1100f, 0.8300f }, { 1.1100f, -0.8300f }, { -1.1900f, -0.8600f }, { -1.1900f, 0.8600f } }, 0.1291f, 0.2987f, 0.0991f },  /* clearance 0.137 */
+    { "EUROPA", { { 1.1400f, 0.8400f }, { 1.1400f, -0.8400f }, { -1.2000f, -0.8500f }, { -1.2000f, 0.8500f } }, 0.1573f, 0.3199f, 0.1143f },  /* clearance 0.160 */
+    { "FORDGT", { { 1.2300f, 0.9200f }, { 1.2300f, -0.9200f }, { -1.4700f, -0.9500f }, { -1.4700f, 0.9500f } }, 0.1710f, 0.3298f, 0.1203f },  /* clearance 0.160 */
+    { "GALLARDO", { { 1.1600f, 0.9300f }, { 1.1600f, -0.9300f }, { -1.3900f, -0.9400f }, { -1.3900f, 0.9400f } }, 0.1580f, 0.3316f, 0.1208f },  /* clearance 0.160 */
+    { "GTI", { { 1.2180f, 0.8650f }, { 1.2180f, -0.8650f }, { -1.3700f, -0.8550f }, { -1.3700f, 0.8550f } }, 0.1493f, 0.3161f, 0.1213f },  /* clearance 0.160 */
+    { "IMPREZASTI06", { { 1.2650f, 0.8600f }, { 1.2650f, -0.8600f }, { -1.2600f, -0.8600f }, { -1.2600f, 0.8600f } }, 0.1289f, 0.3161f, 0.1137f },  /* clearance 0.175 */
+    { "JAGUARXK", { { 1.2800f, 0.9250f }, { 1.2800f, -0.9250f }, { -1.4700f, -0.9400f }, { -1.4700f, 0.9400f } }, 0.1582f, 0.3416f, 0.1094f },  /* clearance 0.160 */
+    { "LANCEREVO9", { { 1.3600f, 0.8500f }, { 1.3600f, -0.8500f }, { -1.2400f, -0.8600f }, { -1.2400f, 0.8600f } }, 0.1383f, 0.3040f, 0.1173f },  /* clearance 0.160 */
+    { "MAZDASPEED3", { { 1.3030f, 0.8700f }, { 1.3030f, -0.8700f }, { -1.3380f, -0.8800f }, { -1.3380f, 0.8800f } }, 0.1204f, 0.3171f, 0.1097f },  /* clearance 0.142 */
+    { "MONARO", { { 1.4450f, 0.8900f }, { 1.4450f, -0.8900f }, { -1.3350f, -0.9000f }, { -1.3350f, 0.9000f } }, 0.1633f, 0.3211f, 0.1282f },  /* clearance 0.160 */
+    { "MR2", { { 1.2100f, 0.8300f }, { 1.2100f, -0.8750f }, { -1.2000f, -0.8550f }, { -1.2000f, 0.8550f } }, 0.1330f, 0.3042f, 0.1253f },  /* clearance 0.160 */
+    { "MURCIELAGO", { { 1.2800f, 0.9300f }, { 1.2800f, -0.9300f }, { -1.3950f, -1.0000f }, { -1.3950f, 1.0000f } }, 0.1834f, 0.3320f, 0.1334f },  /* clearance 0.160 */
+    { "MURCIELAGO640", { { 1.2800f, 0.9300f }, { 1.2800f, -0.9300f }, { -1.3950f, -1.0000f }, { -1.3950f, 1.0000f } }, 0.1629f, 0.3295f, 0.1267f },  /* clearance 0.160 */
+    { "MUSTANGSHLBYN", { { 1.4500f, 0.9100f }, { 1.4500f, -0.9100f }, { -1.2600f, -0.9300f }, { -1.2600f, 0.9300f } }, 0.1716f, 0.3481f, 0.1190f },  /* clearance 0.160 */
+    { "MUSTANGSHLBYO", { { 1.3800f, 0.8400f }, { 1.3800f, -0.8400f }, { -1.3300f, -0.8600f }, { -1.3300f, 0.8600f } }, 0.1017f, 0.3199f, 0.1094f },  /* clearance 0.218 */
+    { "PUNTO", { { 1.1300f, 0.8500f }, { 1.1300f, -0.8500f }, { -1.3800f, -0.8600f }, { -1.3800f, 0.8600f } }, 0.0934f, 0.3293f, 0.1169f },  /* clearance 0.160 */
+    { "R32", { { 1.2180f, 0.8650f }, { 1.2180f, -0.8650f }, { -1.3700f, -0.8550f }, { -1.3700f, 0.8550f } }, 0.1369f, 0.3195f, 0.1141f },  /* clearance 0.160 */
+    { "R8", { { 1.3250f, 0.9350f }, { 1.3250f, -0.9350f }, { -1.3300f, -0.9550f }, { -1.3300f, 0.9550f } }, 0.1411f, 0.3414f, 0.1279f },  /* clearance 0.160 */
+    { "ROADRUNNER", { { 1.7200f, 0.8900f }, { 1.7200f, -0.8900f }, { -1.2500f, -0.8800f }, { -1.2500f, 0.8800f } }, 0.0511f, 0.3199f, 0.1141f },  /* clearance 0.252 */
+    { "RX8SPEEDT", { { 1.3750f, 0.8800f }, { 1.3750f, -0.8800f }, { -1.3000f, -0.8700f }, { -1.3000f, 0.8700f } }, 0.1540f, 0.3312f, 0.1239f },  /* clearance 0.160 */
+    { "SL500", { { 1.3200f, 0.8900f }, { 1.3200f, -0.8900f }, { -1.2500f, -0.9000f }, { -1.2500f, 0.9000f } }, 0.1787f, 0.3317f, 0.1379f },  /* clearance 0.160 */
+    { "SL65", { { 1.3200f, 0.8900f }, { 1.3200f, -0.8900f }, { -1.2500f, -0.9000f }, { -1.2500f, 0.9000f } }, 0.1787f, 0.3317f, 0.1363f },  /* clearance 0.160 */
+    { "SLR", { { 1.3550f, 0.9300f }, { 1.3550f, -0.9300f }, { -1.3500f, -0.9300f }, { -1.3500f, 0.9300f } }, 0.1904f, 0.3306f, 0.1272f },  /* clearance 0.160 */
+    { "VIPER", { { 1.2650f, 0.9200f }, { 1.2650f, -0.9200f }, { -1.2350f, -0.9500f }, { -1.2350f, 0.9500f } }, 0.1683f, 0.3269f, 0.1398f },  /* clearance 0.160 */
+    { "ZONDA", { { 1.2300f, 0.9600f }, { 1.2300f, -0.9600f }, { -1.4950f, -1.0300f }, { -1.4950f, 1.0300f } }, 0.1709f, 0.3285f, 0.1270f },  /* clearance 0.160 */
+};
+static const AcStance *stance_for(const char *name)
+{
+    for (size_t i = 0; i < sizeof k_stance / sizeof *k_stance; i++)
+        if (!strcmp(k_stance[i].name, name)) return k_stance + i;
+    return NULL;
+}
+static void put_f(unsigned char *r, int off, float v) { memcpy(r + off, &v, 4); }
+/* GLOBALB wheel row i at rec+0x120+0x30*i: x, y (contact = tyre centre), z (hub over the model
+   origin), 0, R, width, 0, outer face, outer face with the wide body kit */
+static void put_stance(unsigned char *r, const AcStance *s)
+{
+    for (int i = 0; i < 4; i++) {
+        int o = 0x120 + 0x30 * i;
+        float y = s->w[i][1], sg = y < 0 ? -1.0f : 1.0f;
+        put_f(r, o + 0x00, s->w[i][0]);
+        put_f(r, o + 0x04, sg * (sg * y - s->hw));
+        put_f(r, o + 0x08, s->hubz);
+        put_f(r, o + 0x10, s->r);
+        put_f(r, o + 0x14, 2.0f * s->hw);
+        put_f(r, o + 0x1c, y);
+        put_f(r, o + 0x20, y);
+    }
+}
+
 /* ---- the car table ---- */
 static void put_str(unsigned char *r, int off, int cap, const char *s)
 {
@@ -255,6 +347,9 @@ unsigned char *addcar_table(const unsigned char *payload, size_t n, size_t *outn
         uint32_t h = 0xffffffffu;
         for (const char *s = c->name; *s; s++) h = h * 33 + (unsigned char)*s;
         memcpy(r + 0xd0, &h, 4);
+        const AcStance *st = stance_for(c->name);
+        if (st) put_stance(r, st);
+        else printf("addcar: %s has no stance entry -- template wheels\n", c->name);
     }
     *outn = on;
     return o;
