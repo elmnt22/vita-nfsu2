@@ -603,6 +603,69 @@ static const AcPower k_power[] = {
    four gearbox blocks (stock, then the three upgrade levels) at +0x2c0 / +0x460 / +0x4a0 / +0x4e0:
    final drive +0x08 and +0x0c, rear share +0x10, gear count +0x18 (int), reverse +0x20, forward
    ratios +0x28. The upgrade levels keep the template's step on the final drive (taller each level). */
+/* F2: stock speed limiter (+0x3a0, mph). MW / Carbon have none (drag sets top speed); UG2 gives every
+   stock car one that tracks its rating: fit over UG2's 29 player cars lim = 90.56 + 0.2138 x rating
+   (rms 4.9 mph), floor 125 as UG2; no cap, so fast cars end up drag-limited (vlt/limit_table.inc,
+   scratchpad limfit.py over the car select's ratings). Perf parts clear it as for UG2 cars. */
+typedef struct { const char *name; float mph; } AcLimit;
+static const AcLimit k_limit[] = {
+    { "300C", 136.0f },
+    { "911GT2", 181.0f },
+    { "911TURBO", 176.0f },
+    { "997GT3RS", 172.0f },
+    { "997S", 160.0f },
+    { "997TT", 178.0f },
+    { "A4", 137.0f },
+    { "BMWM3", 173.0f },
+    { "BMWM3GTR", 173.0f },
+    { "BMWM3GTRE46", 241.0f },
+    { "BRERA", 125.0f },
+    { "CAMARO", 148.0f },
+    { "CAMARON", 238.0f },
+    { "CARRERAGT", 199.0f },
+    { "CAYMANS", 156.0f },
+    { "CCX", 160.0f },
+    { "CHALLENGER71", 160.0f },
+    { "CHALLENGERN", 207.0f },
+    { "CHARGER06", 144.0f },
+    { "CHARGER69", 171.0f },
+    { "CHEVELLE", 170.0f },
+    { "CLIO", 145.0f },
+    { "CLK500", 148.0f },
+    { "COBALTSS", 132.0f },
+    { "CORVETTE", 161.0f },
+    { "CORVETTEC6R", 212.0f },
+    { "CORVETTEZ06", 234.0f },
+    { "CTS", 140.0f },
+    { "CUDA", 173.0f },
+    { "DB9", 162.0f },
+    { "ECLIPSEGT", 148.0f },
+    { "ELISE", 155.0f },
+    { "EUROPA", 130.0f },
+    { "FORDGT", 168.0f },
+    { "GALLARDO", 173.0f },
+    { "GTI", 151.0f },
+    { "IMPREZASTI06", 160.0f },
+    { "JAGUARXK", 131.0f },
+    { "LANCEREVO9", 161.0f },
+    { "MAZDASPEED3", 133.0f },
+    { "MONARO", 138.0f },
+    { "MR2", 128.0f },
+    { "MURCIELAGO", 187.0f },
+    { "MURCIELAGO640", 185.0f },
+    { "MUSTANGSHLBYN", 223.0f },
+    { "MUSTANGSHLBYO", 171.0f },
+    { "PUNTO", 138.0f },
+    { "R32", 150.0f },
+    { "R8", 194.0f },
+    { "ROADRUNNER", 174.0f },
+    { "RX8SPEEDT", 147.0f },
+    { "SL500", 148.0f },
+    { "SL65", 166.0f },
+    { "SLR", 178.0f },
+    { "VIPER", 169.0f },
+    { "ZONDA", 169.0f },
+};
 static void put_power(unsigned char *r, const char *name)
 {
     const AcPower *p = NULL;
@@ -613,6 +676,7 @@ static void put_power(unsigned char *r, const char *name)
     float f0; memcpy(&f0, r + gb[0] + 8, 4);
     put_f(r, 0x220, p->mass);
     put_f(r, 0x300, p->idle); put_f(r, 0x304, p->red); put_f(r, 0x308, p->maxrpm);
+    for (size_t i = 0; i < sizeof k_limit / sizeof *k_limit; i++) if (!strcmp(k_limit[i].name, name)) put_f(r, 0x3a0, k_limit[i].mph);
     for (int i = 0; i < 9; i++) put_f(r, 0x310 + 4 * i, p->torque[i]);
     for (int l = 0; l < 4; l++) {
         float fl; memcpy(&fl, r + gb[l] + 8, 4);

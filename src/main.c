@@ -15261,6 +15261,7 @@ static void fe_quick_race_data(Shop *fe, const char *carname, char (*carlist)[64
             perf_build(rec, &pp, built);
             float st[3]; perf_car_stats(built, st);
             c->accel = st[0]; c->top_speed = st[1]; c->handling = st[2];
+            if (getenv("OPENUG2_STATS_DUMP")) printf("stats %-14s acc %.3f top %.3f hnd %.3f rating %.0f\n", nm, st[0], st[1], st[2], perf_rating(built));   /* test aid */
         }
     /* GetCarFiltered's walk: the stock cars (FEStockCar records), then the tuned
        slots in slot order (no sort: SortCarList 8011d8c4 returns 1) */
