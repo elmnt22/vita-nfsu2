@@ -78,6 +78,80 @@ int carfx_load_materials(const unsigned char *d, long len) {
     return g_nmats;
 }
 
+/* World Expansion: Cars. A MW / Carbon car's parts name their own game's light materials
+   (GLOBALB 0x135200, addcar_light_materials): MW CHROME, for one, is the texture lit plus a
+   2x envmap where UG2's is envmap only, so UG2's table drew MW mirror glass and Carbon window
+   trim as flat sky. MW eLightMaterialData (nfsmw Ecstasy/eLight.hpp, 0x78 B) is UG2's 28
+   floats plus MetallicScale / SpecularHotSpot: the same decode. Carbon's 47 floats at +0x30
+   put 9 words first, then the MW terms with a Power / Clamp / Flakes / VinylScale lead-in:
+   +9 diffuse power, clamp, flakes, vinyl scale, +13 DiffuseMin scale rgb, +17 DiffuseMax
+   scale rgb, +21 MinA, MaxA, +23 SpecularPower, flakes, vinyl scale, +26 SpecularMin scale
+   rgb, +30 SpecularMax scale rgb, +34 EnvmapPower, clamp, vinyl scale, +37 EnvmapMin scale
+   rgb, +41 EnvmapMax scale rgb, +45 vinyl luminance min, max (RUBBER / CHROME / WINDSHIELD
+   line up with MW's values term by term). */
+static CarFxEntry *g_gmats[3]; static int g_ngmats[3], g_game_cur;
+/* G1 (11-30): the add-on cars' own car effects, folded into UG2's car.fx uniforms so the
+   shader stays one program. MW speed.exe 0x6c76e0 (light material -> effect, shader path):
+   DiffuseMin = f0*f1..3 / f8, DiffuseRange = f4*f5..7 - min / (f9 - f8) * 0.25,
+   SpecularPower = f10, EnvmapMin = f20*f21 (x1 on the shader path, x0.5 on fixed function),
+   EnvmapRange = f24*f25 - min, EnvmapPower = f19. Its car effect (fx at file 0x5412f8,
+   vs_1_1 0x54c1e4 / ps_2_0 0x54ad1c): oD1.w = sat(EnvmapMin + EnvmapRange * N.E^EnvmapPower),
+   oD0.w = DiffuseMin.a + DiffuseRange.a * N.E, out += 0.5 * env * oD1.w * oD0.w. Carbon NFSC.exe
+   car effect (fx 0x6a0758, ps_2_0 0x6a29e4 / vs_2_0 0x6a2fd0): oD1.rgb = sat(EnvmapMin.rgb +
+   EnvmapRange.rgb * N.E^Power), out += 2 * env * oD1.rgb (no diffuse alpha). UG2's path draws
+   4 * env * E * r1.a with E = the uniform (cfx_decode's 0.5 * f20 * f21 term), so each game's
+   envmap term becomes E' = sat(2E) / 8 (MW) or sat(2E) / 2 (Carbon) at its two ends. */
+static void game_fx(int game, CarFxMat *m) {
+    for (int k = 0; k < 3; k++) {
+        float lo = 2.0f * m->env_min[k], hi = 2.0f * (m->env_min[k] + m->env_range[k]);
+        lo = lo < 0.0f ? 0.0f : lo > 1.0f ? 1.0f : lo;
+        hi = hi < 0.0f ? 0.0f : hi > 1.0f ? 1.0f : hi;
+        float s = game == 1 ? 0.125f : 0.5f;
+        m->env_min[k] = lo * s; m->env_range[k] = (hi - lo) * s;
+    }
+    if (game == 1) { m->diff_range[3] *= 0.25f; m->spec_pow /= 1.1f; }
+}
+int carfx_load_game_materials(int game, const unsigned char *d, long len) {
+    if (game < 1 || game > 2 || !d) return 0;
+    if (g_gmats[game]) return g_ngmats[game];
+    static const unsigned char k_cb[28] = { 13,14,15,16, 17,18,19,20, 21,22, 23, 26,27,28,29, 30,31,32,33,
+                                            34, 37,38,39,40, 41,42,43,44 };
+    int cap = 0, n = 0; CarFxEntry *t = NULL;
+    uint32_t nothing = cfx_hash("PLAINNOTHING");
+    for (long o = 0; o + 8 <= len;) {
+        uint32_t id = rd32(d + o), size = rd32(d + o + 4);
+        long p = o + 8;
+        if ((long)size > len - p) break;
+        long need = 0x30 + (game == 2 ? 47 : 28) * 4;
+        if (id == 0x00135200u && (long)size >= need) {
+            float raw[47], f[28]; memcpy(raw, d + p + 0x30, (size_t)(need - 0x30));
+            for (int k = 0; k < 28; k++) f[k] = game == 2 ? raw[k_cb[k]] : raw[k];
+            int ok = 1;
+            for (int k = 0; k < 28; k++) if (!(f[k] == f[k]) || fabsf(f[k]) > 1e6f) ok = 0;
+            uint32_t h = rd32(d + p + 12);
+            if (ok && h != nothing) {
+                if (n == cap) {
+                    cap = cap ? cap * 2 : 256;
+                    CarFxEntry *g2 = (CarFxEntry *)realloc(t, (size_t)cap * sizeof *g2);
+                    if (!g2) break;
+                    t = g2;
+                }
+                t[n].hash = h; cfx_decode(f, &t[n].m); game_fx(game, &t[n].m); n++;
+            }
+        }
+        o = p + (long)size;
+    }
+    g_gmats[game] = t; g_ngmats[game] = n;
+    printf("car shading: %d %s light materials\n", n, game == 2 ? "Carbon" : "MW");
+    return n;
+}
+void carfx_use_game(int game) { g_game_cur = game >= 1 && game <= 2 ? game : 0; }
+const CarFxMat *carfx_game_material(uint32_t hash) {
+    int g = g_game_cur;
+    for (int i = 0; g && i < g_ngmats[g]; i++) if (g_gmats[g][i].hash == hash) return &g_gmats[g][i].m;
+    return NULL;
+}
+
 const CarFxMat *carfx_material(uint32_t hash) {
     for (int i = 0; i < g_nmats; i++) if (g_mats[i].hash == hash) return &g_mats[i].m;
     return NULL;

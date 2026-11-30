@@ -80,6 +80,9 @@ void n2sim_nitrous_fill(N2Sim *s, float amount);  /* FillNitrous 0x592640, exact
 /* nitrous left as a fraction of the bottle (0x5925b0) */
 /* A wall or car hit this frame: the steering limit eases back over 1 s. */
 void n2sim_collision(N2Sim *s);
+int n2sim_msim_world_moment(const N2Sim *s, const float n[3], float *invmass, float Iw[9], float ref[3]);
+void n2sim_msim_world_impulse(N2Sim *s, const float J[3], const float r[3], const float Iw[9]);
+void n2sim_msim_contact(N2Sim *s, int world, const float pt[3], const float n[3], const float cv[3], const float J[3]);
 /* Car +0x38 DampenMode (Car::SetDampenMode 0x5f6be0): 1 = crash mode, set
    by a hard car-car hit (carcoll.c, CheckForWildCollision 0x59fb70): no
    damping, gravity 11, no aero, throttle <= 0.4, the full angular impulse;

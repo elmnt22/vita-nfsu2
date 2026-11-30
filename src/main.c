@@ -2848,7 +2848,15 @@ typedef struct {
     float nseg[24][6]; int nnseg;         /* its neon tubes (car-local FRONT/SIDE/REAR_NEON markers) */
     GLuint neon_ut;                       /* its <CAR>_NEON underglow texture */
     GLuint shadow;                        /* its <CAR>_SHADOWFE ground shadow */
+    int game;                             /* car_fx_game: its light materials' game */
 } TtCar;
+/* a MW / Carbon add-on car's game (CC_GAME_*), its light materials loaded; 0 for a UG2 car */
+static int car_fx_game(const char *car) {
+    int i = car ? addcar_index(car) : -1, g = i >= 0 ? addcar_game(i) : 0;
+    if (g != CC_GAME_MW && g != CC_GAME_CARBON) return 0;
+    long n = 0; const unsigned char *d = addcar_light_materials(g, &n);
+    return carfx_load_game_materials(g, d, n) > 0 ? g : 0;
+}
 /* the player car's neon tubes, cached per car (g_car_gen) */
 static struct { int gen, n; float p[24][6]; } g_neon_seg = { -1, 0 };
 static TtCar g_tt_old;
@@ -3030,6 +3038,39 @@ static N2Tpk addcar_pack_tpk(const unsigned char *p, long l) {
     int i = lp[0] ? 1 : 0;   /* two packs at most (MW, Carbon), both kept: never replaced */
     lp[i] = p; lt[i] = n2_tpk_open(p, l);
     return lt[i];
+}
+/* World Expansion: Cars -- a MW / Carbon car's ground shadow is its own game's ambient shadow:
+   the shared CARSHADOW texture (bStringHash 0xe43d65fb, GLOBALB; loaded by the CarRenderInfo
+   ctor, MW 0x75f5d0 +0xd0, NFSC 0x7e55e0 +0x3f8) over the body box about the car's origin.
+   MW CarRenderInfo::DrawAmbientShadow 0x743ea0: box x 1.05 (0x8b2ea0), elevation scale
+   e = height / 8 (0x8b2f28) clamped 0..1, alpha 2 x ((110 - m) x |up.z| x (1 - e) + m), m 50
+   in game / 110 (0x8a0e50) in the front end, 0..254. NFSC 0x7be4c0: box x 1.11 (0x9eef08),
+   alpha 2 x (|up.z| x (1 - e) x 0 + 120) (0x9c248c, 0x9cbb94) = 240 at any height. Both lay
+   the 4x4 grid 0.02 over the ground (one ground-aligned quad here) with vertex colour
+   0x808080. MW's sun offset: the sun direction (TimeOfDay +0x170) in car space, times
+   (1 - sun z (+0x188)) / 2, stretches the box away from the sun (its min side when the term is
+   negative, else its max side); UG2's night key light (N2_SUN_*) stands in for MW's time of day.
+   MW's SHADOWRAMP hull shadow (DrawKeithProjShadow 0x743920, in race only, a convex hull of the
+   car's points) is left out: a per-frame hull build over the mesh is not cheap on the Vita.
+   One texture per game, kept. 0 = not an add-on car (UG2's own shadow). */
+static int addon_shadow(const char *car, GLuint *tex) {
+    int i = car ? addcar_index(car) : -1, g = i >= 0 ? addcar_game(i) : 0;
+    if (g != CC_GAME_MW && g != CC_GAME_CARBON) return 0;
+    static GLuint s_tex[3]; static char s_tried[3];
+    if (!s_tried[g]) {
+        s_tried[g] = 1;
+        long xpl = 0; const unsigned char *xp = addcar_global_pack(car, &xpl);
+        N2Tex t; memset(&t, 0, sizeof t);
+        if (xp && n2_tpk_decode(xp, xpl, addcar_pack_tpk(xp, xpl), 0xe43d65fbu, &t) && t.rgb && t.w > 0) {
+            s_tex[g] = upload_tpk_texture_to_gpu(&t);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        }
+        free(t.rgb); free(t.alpha); free(t.dxt);
+        printf("shadow: %s CARSHADOW %s (%dx%d)\n", g == CC_GAME_MW ? "MW" : "Carbon", s_tex[g] ? "ok" : "not found", t.w, t.h);
+    }
+    if (tex) *tex = s_tex[g];
+    return g;
 }
 /* GitHub #37: the garage car select's car files (GEOMETRY.BIN + TEXTURES.BIN,
    ~600 ms of the ~1.2 s switch on the Vita, hwlog play1116b) read on a
@@ -15738,7 +15779,7 @@ static void tt_car_draw(const TtCar *tc, const RProg *rp, const float MVP[16], c
     glDisable(GL_BLEND); glDepthMask(GL_TRUE); glDisable(GL_CULL_FACE);
     glUniform1f(rp->uUnlit, 0.0f); glUniform1f(rp->uSoft, 0.0f); glUniform1f(rp->uAlpha, 1.0f);
     render_carfx_begin(rp);
-    carfx_use_paint(tc->pmat);
+    carfx_use_paint(tc->pmat); carfx_use_game(tc->game);
     if (render_carfx_active()) {
         float sh[10][4], at[3] = { at0[0], at0[1], at0[2] + 0.6f };
         carfx_sh(sh, at, look, NULL, 0, (int)sizeof(N2LightSrc));   /* the garage: the platform rig alone */
@@ -21580,6 +21621,7 @@ int main(int argc, char **argv) {
                             }
                             g_tt_old.neon_ut = neon_under_take(carname);
                             g_tt_old.shadow = player_shadow_take(carname);
+                            g_tt_old.game = car_fx_game(carname);
                         } else if (cgm != opponent_cgm) {
                             free_scene_gpu(cgm, ncar); n2_free_scene(&car);
                         }
@@ -27897,6 +27939,7 @@ int main(int argc, char **argv) {
                             memcpy(view.brakeT, brakeT, sizeof view.brakeT);
                             view.cfg = carcfg;
                             view.skin = g_skin_tex; memcpy(view.skinkey, g_skin_key, sizeof view.skinkey);
+                            view.game = car_fx_game(carname);
                             const StockPaint *pp = paint_part(carcfg.paint[0]);
                             if (pp) { for (int c = 0; c < 3; c++) view.paint[c] = pp->rgb[c] / 255.0f; view.pmat = pp->mat; }
                             else if (g_stock_paint_ok) { memcpy(view.paint, g_stock_paint, sizeof view.paint); view.pmat = g_stock_paint_mat; }
@@ -29556,7 +29599,11 @@ int main(int argc, char **argv) {
            The original lays a 4x4 grid on the ground (16 elevation probes,
            the inner four +0.08 in game); this is one ground-aligned quad.
            Cars without one (traffic) keep the procedural soft blob. */
-        if (ncar && VITA_PROBE(7)) {
+        /* the garage turntable (VITA_PROBE is off in the showroom): only an add-on car's
+           own-game shadow on the disc (MW DrawAmbientShadow FE alpha m 110, Carbon 240);
+           UG2 cars keep the old look there (their SHADOWFE path is not drawn) */
+        int sh_room = g_showroom && !tt_car_hidden() && addon_shadow(carname, NULL);
+        if (ncar && (VITA_PROBE(7) || sh_room)) {
             glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             glDepthMask(GL_FALSE);
             glUniform3f(uColor, 0.0f, 0.0f, 0.0f);
@@ -29575,7 +29622,11 @@ int main(int argc, char **argv) {
                     cpo[0] = carpos[0] + o[0]; cpo[1] = carpos[1] + o[1]; cpo[2] = carpos[2]; cp = cpo;
                 }
                 WGroundHit ground;
-                if(world_ground_hit(&scene,cp[0],cp[1],cp[2],&ground)==WSURF_NONE)continue;
+                if (g_showroom && (c > 0 || !sh_room)) continue;
+                if (g_showroom) {   /* the disc top: the room's anchor (DISC01 max z) sits at carpos z */
+                    memset(&ground, 0, sizeof ground);
+                    ground.z = carpos[2]; ground.normal[2] = 1.0f;
+                } else if(world_ground_hit(&scene,cp[0],cp[1],cp[2],&ground)==WSURF_NONE)continue;
                 const float *bb=carbb;
                 float opponent_bb[6];
                 if(c>0) {
@@ -29591,7 +29642,36 @@ int main(int argc, char **argv) {
                 GLuint stex = c == 0 ? player_shadow_tex(carname, g_showroom, ctdata, ctlen)
                                      : AI_VIS(c-1) ? AI_VIS(c-1)->shadow : 0;
                 float gp[3]={cp[0],cp[1],ground.z},M[16];
-                if (stex) {
+                GLuint xtex = 0;
+                int xg = addon_shadow(c == 0 ? carname : AI_CAR_NAME(c-1), &xtex);
+                if (xg && xtex) {   /* an add-on car: its own game's ambient shadow (addon_shadow) */
+                    float e = (cp[2] - ground.z) / 8.0f; e = e < 0 ? 0 : e > 1 ? 1 : e;
+                    float upz = fabsf(c == 0 ? car_up[2] : 1.0f), k = xg == CC_GAME_MW ? 1.05f : 1.11f, a;
+                    if (xg == CC_GAME_MW) { float mn = g_showroom ? 110.0f : 50.0f; a = 2.0f * ((110.0f - mn) * upz * (1.0f - e) + mn); }
+                    else a = 240.0f;
+                    if (a > 254.0f) a = 254.0f;
+                    float xbb[6] = { bb[0] * k, bb[1] * k, bb[2], bb[3] * k, bb[4] * k, bb[5] };
+                    float hd = c == 0 ? heading : ais[c-1].head;
+                    if (xg == CC_GAME_MW) {   /* 0x743ea0: the box grows away from the sun */
+                        float B[16], s[3] = { N2_SUN_X, N2_SUN_Y, N2_SUN_Z };
+                        float sl = sqrtf(s[0]*s[0] + s[1]*s[1] + s[2]*s[2]);
+                        s[0] /= sl; s[1] /= sl; s[2] /= sl;
+                        mat_car(gp, hd, ground.normal, 0.0f, B);
+                        float kk = (1.0f - s[2]) * 0.5f;
+                        float ox = -(s[0]*B[0] + s[1]*B[1] + s[2]*B[2]) * kk;
+                        float oy = -(s[0]*B[4] + s[1]*B[5] + s[2]*B[6]) * kk;
+                        if (ox < 0) xbb[0] += ox; else xbb[3] += ox;
+                        if (oy < 0) xbb[1] += oy; else xbb[4] += oy;
+                    }
+                    mat_car_footprint(gp,hd,ground.normal,xbb,1.0f,1.0f,.02f,M);
+                    if (sh_mode != 1) {
+                        sh_mode = 1;
+                        glUniform1f(uUnlit,0.0f); glUniform1f(uSoft,0.0f);
+                        glUniform1f(rp.uEmissiveTex,1.0f); glUniform1f(uUseTex,1.0f);
+                    }
+                    glBindTexture(GL_TEXTURE_2D, xtex);
+                    glUniform1f(uAlpha, a / 255.0f);
+                } else if (stex) {
                     float t = (cp[2] - ground.z) / 3.0f; t = t < 0 ? 0 : t > 1 ? 1 : t;
                     float g = 1.0f + 0.75f * t, upz = c == 0 ? car_up[2] : 1.0f;
                     int fe = c == 0 && g_showroom;
@@ -29957,6 +30037,7 @@ int main(int argc, char **argv) {
             glUniform1f(uUnlit, 0.0f); glUniform1f(uSoft, 0.0f);
             render_carfx_begin(&rp);   /* car.fx: SH lighting at the car, per-part materials */
             carfx_use_paint(g_dbg.paint_override ? 0 : pmat);   /* the base paint's light material */
+            carfx_use_game(car_fx_game(carname));
             if (render_carfx_active()) {
                 float sh[10][4], at[3] = { carpos[0], carpos[1], carpos[2] + 0.6f };
                 /* the front end's garage has no track lights (QueryLightDatabase
@@ -30468,6 +30549,7 @@ int main(int argc, char **argv) {
             for (int ki = 0; ki < AI_N_ALL && VITA_PROBE(6); ki++) {
                 int k = AI_K(ki);
                 if(!AI_SHOWN(k))continue;
+                carfx_use_game(car_fx_game(AI_CAR_NAME(k)));   /* a MW / Carbon rival: its game's light materials */
                 const CarSwitchCandidate *tv=AI_VIS(k);
                 const N2Scene *draw_scene=tv?&tv->scene:&opponent_car;
                 GpuMesh *draw_gpu=tv?tv->gpu:opponent_cgm;
@@ -30876,6 +30958,7 @@ int main(int argc, char **argv) {
                 ads_ms[ads_kind][4] += (double)(ads_t[4] - ads_t[0]) * ads_f;
                 ads_cars[ads_kind]++; ads_draws[ads_kind] += g_dbg.drawn - ads_d0;
             }
+            carfx_use_game(car_fx_game(carname));   /* the player's glass and wheels after the rivals */
             if (++ads_frames >= 300) {
                 static const char *kn[3] = { "traffic", "racers", "race traffic" };
                 char line[512]; int len = snprintf(line, sizeof line, "ai draw ms/frame over %d frames:", ads_frames);

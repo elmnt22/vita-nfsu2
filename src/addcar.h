@@ -77,6 +77,8 @@ int addcar_swtn_path(const char *name, char *out, size_t cap);
 /* F1: the car's own game's shared car materials (from its GLOBALB) as a UG2-layout TPK for
    n2_tpk_open / n2_tpk_decode, kept; NULL for a UG2 car or when the source GLOBALB is missing */
 const unsigned char *addcar_global_pack(const char *car, long *len);
+/* the game's (CC_GAME_MW / CC_GAME_CARBON) GLOBALB light materials, 0x135200 records, kept */
+const unsigned char *addcar_light_materials(int game, long *len);
 
 /* converts every car whose cache is missing or older (progress 0..1 for the loading
    screen); returns how many failed. Also done on demand by the first load of a car. */

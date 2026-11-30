@@ -4651,6 +4651,7 @@ void render_carfx_begin(const RProg *r) {
     glActiveTexture(GL_TEXTURE0);
     glUniform1f(g_cfx.fx, 1.0f);
     g_cfx.active = 1; g_cfx.last = NULL;
+    carfx_use_game(0);   /* the caller names a MW / Carbon car's game after this */
 }
 void render_carfx_sh(const float sh[10][4]) {
     if (!g_cfx.active) return;
@@ -4668,7 +4669,8 @@ int render_carfx_swapped(uint32_t material) {
 void render_carfx_part(uint32_t material, int cat) {
     if (!g_cfx.active) return;
     int swapped = render_carfx_swapped(material);
-    const CarFxMat *m = material && !swapped ? carfx_material(material) : NULL;
+    const CarFxMat *m = material && !swapped ? carfx_game_material(material) : NULL;   /* MW / Carbon car: its own game's */
+    if (!m && material && !swapped) m = carfx_material(material);
     if (!m) m = swapped || cat == N2_CAR_BODY || cat == N2_CAR_MISC ? carfx_paint() : carfx_default();
     if (m == g_cfx.last) return;
     g_cfx.last = m;

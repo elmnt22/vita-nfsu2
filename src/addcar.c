@@ -212,7 +212,7 @@ static int convert(const AcCar *c)
    0x4c95c6f8, in BASE_A / KIT00_BODY: MW speed.exe never swaps it, a static GLOBALB texture) is
    copied: left out it was unresolved and the plate drew black. Each pack also gets
    LICENSEPLATE for the game's own plate model (CARS/PLATES): MW GLOBALB, Carbon GLOBAL/InGameA.bun. */
-#define GT_VERSION 5
+#define GT_VERSION 6
 static unsigned gt_u32(const unsigned char *p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
 static void gt_w32(unsigned char *p, unsigned v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
 static int gt_skip(uint32_t k)
@@ -274,7 +274,12 @@ static int gt_build(int game)
         int j; for (j = 0; j < nw && want[j] != 0x4c95c6f8u; j++) {}
         if (j == nw) want[nw++] = 0x4c95c6f8u;
     }
+    if (nw < 512) {   /* CARSHADOW, the add-on cars' ambient ground shadow (main.c, DrawAmbientShadow) */
+        int j; for (j = 0; j < nw && want[j] != 0xe43d65fbu; j++) {}
+        if (j == nw) want[nw++] = 0xe43d65fbu;
+    }
     static GtTex tx[64]; int nt = 0;
+    unsigned char *lm = NULL; long lmn = 0;   /* 0x135200 records, written to _<GAME>_LIGHTMAT.BIN */
     unsigned char *keep[16]; int nkeep = 0;   /* the TPK chunks textures were taken from */
     /* GLOBALB; Carbon's LICENSEPLATE is in GLOBAL/InGameA.bun (its GLOBALB has only a 0x135200 reference) */
     static const char *const k_gfile[2] = { "GLOBALB.BUN", "InGameA.bun" };
@@ -287,6 +292,14 @@ static int gt_build(int game)
     while (fseek(f, pos, SEEK_SET) == 0 && fread(h, 1, 8, f) == 8) {
         unsigned id = gt_u32(h), sz = gt_u32(h + 4);
         long next = pos + 8 + (long)sz;
+        if (!gf && id == 0x00135200u && sz <= 1024) {   /* the game's light materials (carfx_load_game_materials) */
+            unsigned char *g2 = realloc(lm, (size_t)(lmn + 8 + sz));
+            if (g2) {
+                lm = g2; memcpy(lm + lmn, h, 8);
+                if (fread(lm + lmn + 8, 1, sz, f) == sz) lmn += 8 + (long)sz;
+            }
+            pos = next; continue;
+        }
         if (id != 0xb3300000u || nkeep >= 16) { pos = next; continue; }
         unsigned char *c = malloc(sz ? sz : 1);
         if (!c || fread(c, 1, sz, f) != sz) { free(c); break; }
@@ -359,6 +372,11 @@ static int gt_build(int game)
     }
     fclose(f);
     }
+    if (lm) {
+        gt_path(p, sizeof p, game, "LIGHTMAT");
+        if (!write_all(p, lm, (size_t)lmn)) printf("addcar: %s light materials not written\n", game_dir(game));
+        free(lm);
+    }
     /* b3300000 { b3310000 { 33310004 rows } b3320000 { 33320002 0x78 filler, pixels 0x80-aligned } } */
     long pxn = 0;
     for (int i = 0; i < nt; i++) {
@@ -419,6 +437,23 @@ const unsigned char *addcar_global_pack(const char *car, long *len)
     }
     *len = pl[g];
     return pk[g];
+}
+
+/* the game's light materials (GLOBALB 0x135200 records, copied by gt_build); NULL if none */
+const unsigned char *addcar_light_materials(int g, long *len)
+{
+    static unsigned char *lm[3]; static long ln[3]; static int tried[3];
+    *len = 0;
+    if (g < 1 || g > 2) return NULL;
+    if (!tried[g]) {
+        char p[600];
+        tried[g] = 1;
+        if (!gt_ok(g)) gt_build(g);
+        gt_path(p, sizeof p, g, "LIGHTMAT");
+        lm[g] = read_all(p, &ln[g]);
+    }
+    *len = ln[g];
+    return lm[g];
 }
 
 int addcar_prepare_needed(void)

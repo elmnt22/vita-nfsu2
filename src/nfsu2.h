@@ -2475,7 +2475,22 @@ static uint32_t n2_lamp_hash(const char *a, const char *b) {
     for (; *b; b++) h = h * 33u + (unsigned char)*b;
     return h;
 }
-static int n2_lamp_remap(const char *part, uint32_t *slots, int n) {
+/* World Expansion: Cars -- a MW / Carbon pack has no <CAR>_..._HEADLIGHT_OFF (every add-on
+ * car ships only <CAR>_KIT00_HEADLIGHT_ON / _GLASS_ON; its lamp parts are named
+ * <CAR>_KIT00_LEFT_HEADLIGHT_*): when the UG2 name is absent from the packs, the car's KIT00
+ * _OFF and then its _ON texture are taken, the lamp art its own game swaps in (lights on).
+ * Left unresolved, the generic HEADLIGHT_LEFT stand-in from the source GLOBALB drew on the
+ * lens (the MR2 pop-ups showed it as a picture). UG2 cars always find the first name. */
+static uint32_t n2_lamp_pick(const char *a, const char *kit, const char *b, const char *on,
+                             const uint32_t *keys, int nkeys) {
+    uint32_t h = n2_lamp_hash(a, b);
+    if (!keys) return h;
+    uint32_t c[3] = { h, n2_lamp_hash(kit, b), on ? n2_lamp_hash(kit, on) : 0 };
+    for (int j = 0; j < 3; j++)
+        for (int i = 0; c[j] && i < nkeys; i++) if (keys[i] == c[j]) return c[j];
+    return h;
+}
+static int n2_lamp_remap(const char *part, uint32_t *slots, int n, const uint32_t *keys, int nkeys) {
     int any = 0;
     for (int i = 0; i < n; i++) {
         uint32_t k = slots[i];
@@ -2495,12 +2510,15 @@ static int n2_lamp_remap(const char *part, uint32_t *slots, int n) {
     else snprintf(head, sizeof head, "%s_KIT00_HEADLIGHT", car);
     if (b && b - part < 40) snprintf(brake, sizeof brake, "%.*s_BRAKELIGHT", (int)(b - part), part);
     else snprintf(brake, sizeof brake, "%s_KIT00_BRAKELIGHT", car);
+    char khead[48], kbrake[48];
+    snprintf(khead, sizeof khead, "%s_KIT00_HEADLIGHT", car);
+    snprintf(kbrake, sizeof kbrake, "%s_KIT00_BRAKELIGHT", car);
     for (int i = 0; i < n; i++) {
         uint32_t k = slots[i];
-        if (k == 0xa7e6ea53u || k == 0xa532fc46u) slots[i] = n2_lamp_hash(head, "_OFF");
-        else if (k == 0x267d188cu || k == 0xf68ef19fu) slots[i] = n2_lamp_hash(head, "_GLASS_OFF");
-        else if (k == 0xd947f346u || k == 0x02b52399u) slots[i] = n2_lamp_hash(brake, "_OFF");
-        else if (k == 0x000bcbbfu || k == 0x01f40b32u) slots[i] = n2_lamp_hash(brake, "_GLASS_OFF");
+        if (k == 0xa7e6ea53u || k == 0xa532fc46u) slots[i] = n2_lamp_pick(head, khead, "_OFF", "_ON", keys, nkeys);
+        else if (k == 0x267d188cu || k == 0xf68ef19fu) slots[i] = n2_lamp_pick(head, khead, "_GLASS_OFF", "_GLASS_ON", keys, nkeys);
+        else if (k == 0xd947f346u || k == 0x02b52399u) slots[i] = n2_lamp_pick(brake, kbrake, "_OFF", "_ON", keys, nkeys);
+        else if (k == 0x000bcbbfu || k == 0x01f40b32u) slots[i] = n2_lamp_pick(brake, kbrake, "_GLASS_OFF", "_GLASS_ON", keys, nkeys);
         else if (k == 0x3617dcfcu || k == 0x1d33b7b5u) slots[i] = n2_lamp_hash(car, "_CENTRE_BRAKELIGHT_OFF");
     }
     return 1;
@@ -2881,8 +2899,14 @@ static int n2_car_chunk(const unsigned char *d,uint32_t tag,long ds,long end,voi
            the records actually resolve to different textures, emit one
            mesh per record instead. */
         uint32_t slots[16]; int nslot = n2_mesh_texslots(d, ds, ds + s, slots, 16);
-        if (n2_lamp_remap(part, slots, nslot) && !tk)   /* the lamps' own art, now resolvable */
-            for (int q = 0; q < nslot && !tk; q++) tk = n2_resolve_key(slots[q], keys, nkeys);
+        /* a generic lamp key that resolved (an add-on car's source-GLOBALB stand-in) gives way too */
+        int tk_generic = tk == 0xa7e6ea53u || tk == 0xa532fc46u || tk == 0x267d188cu || tk == 0xf68ef19fu ||
+                         tk == 0xd947f346u || tk == 0x02b52399u || tk == 0x000bcbbfu || tk == 0x01f40b32u;
+        if (n2_lamp_remap(part, slots, nslot, keys, nkeys) && (!tk || tk_generic)) {   /* the lamps' own art, now resolvable */
+            uint32_t t2 = 0;
+            for (int q = 0; q < nslot && !t2; q++) t2 = n2_resolve_key(slots[q], keys, nkeys);
+            if (t2) tk = t2;
+        }
         uint32_t mslots[32]; int nmslot = n2_mesh_matslots(d, ds, ds + s, mslots, 32);
         N2Sub sub[32]; int nsub = pairs == 1 ? n2_mesh_submeshes(d, ds, ds + s, sub, 32) : 0;
         /* Validate the partition structurally before trusting a split at
@@ -3171,6 +3195,22 @@ static void n2_car_attach_spoiler(const unsigned char *d,long len,N2Scene *s) {
         }
 }
 
+/* MW/Carbon add-on cars (World Expansion: Cars): <CAR>_KIT00_UNIVERSAL_SPOILER_BASE is the mount
+   an aftermarket wing sits on (997S: the raised wing). MW CarRenderInfo (CarRender.cpp, after the
+   SPOILER markers) hides CARSLOTID_UNIVERSAL_SPOILER_BASE unless the spoiler slot holds a part
+   with upgrade level != 0, and that part then replaces the car's own KIT00_SPOILER. */
+static void n2_car_spoiler_base(const unsigned char *d,N2Scene *s,int aftermarket) {
+    int w=0;
+    for(int i=0;i<s->count;i++) {
+        N2Mesh *m=s->meshes+i;char name[64]="";long off=m->car_source;
+        if(m->car_part==N2_PART_SPOILER+1 && off>4)n2_car_mesh_name(d,off,off+n2_u32(d+off-4),name);
+        int base=strstr(name,"_UNIVERSAL_SPOILER_BASE")!=NULL;
+        if(name[0] && base!=aftermarket){free(m->verts);free(m->idx);free(m->vcol);continue;}
+        s->meshes[w++]=*m;
+    }
+    s->count=w;
+}
+
 /* 1 while an add-on car (World Expansion: Cars, carconv output) loads: its slices keep only
    the vertices they use (one MW/Carbon object stream is shared by many material slices) */
 static int n2_car_compact;
@@ -3186,6 +3226,7 @@ static int n2_load_car_colored(const unsigned char *d, long len, N2Scene *scene,
     n2_car_dedupe_lod(scene);          /* collapse each LOD family to its best tier */
     n2_car_select_roof(d,len,scene);
     n2_car_attach_spoiler(d,len,scene);
+    n2_car_spoiler_base(d,scene,cfg->parts[N2_PART_SPOILER]>=1000);   /* no UG2 car has the mount */
     if(n2_car_attach_exhaust(d,len,scene)<0)
         fprintf(stderr,"car exhaust: unresolved attachment; keeping source geometry\n");
     return scene->count;

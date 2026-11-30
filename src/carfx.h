@@ -33,6 +33,12 @@ const CarFxMat *carfx_material(uint32_t hash);
 const CarFxMat *carfx_paint(void);
 /* the light material of the car about to be drawn (0 = the generic one) */
 void carfx_use_paint(uint32_t material);
+/* World Expansion: Cars -- a MW (1) / Carbon (2) game's light materials (addcar_light_materials),
+   and the game of the car about to be drawn (0 = UG2; render_carfx_begin resets it):
+   render_carfx_part then looks a part's material up in that game's table first. */
+int carfx_load_game_materials(int game, const unsigned char *d, long len);
+void carfx_use_game(int game);
+const CarFxMat *carfx_game_material(uint32_t hash);
 /* Fallback for parts with no usable material: "DEFAULT". */
 const CarFxMat *carfx_default(void);
 

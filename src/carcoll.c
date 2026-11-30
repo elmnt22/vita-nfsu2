@@ -1088,6 +1088,10 @@ static int resolve(World *W, const Contact *k, CarCollHit *hit, CarCollWake wake
     }
     float dv[3] = { vb[0] - va[0], vb[1] - va[1], vb[2] - va[2] };
     float vn = dot3(dv, N);
+    /* an msim car against a wall: its own game's moment (RBVehicle::ModifyCollision) */
+    float msIw[9], msref[3], msim_inv = 0, nW[3] = { -N[0], -N[1], -N[2] }, rA0[3] = { rA[0], rA[1], rA[2] };
+    int msw = !B && !A->ops && n2sim_msim_world_moment(A->s, nW, &msim_inv, msIw, msref);
+    if (msw) for (int i = 0; i < 3; i++) rA[i] = pt[i] - msref[i];
     int applied = 0;
     if (vn < 0) {
         float vt[3] = { dv[0] - N[0] * vn, dv[1] - N[1] * vn, dv[2] - N[2] * vn };
@@ -1105,7 +1109,13 @@ static int resolve(World *W, const Contact *k, CarCollHit *hit, CarCollWake wake
                     if (mu > 1.0f) mu = 1.0f;
                 } else mu = anz < 0.1f ? 0.3f * 0.3f : 0.3f;
             }
-            inv_inertia_arm(&ba, rA, N, t3, ka);
+            if (msw) {
+                float rn[3], irn[3];
+                cross3(rn, rA, N);
+                for (int i = 0; i < 3; i++) irn[i] = msIw[i * 3] * rn[0] + msIw[i * 3 + 1] * rn[1] + msIw[i * 3 + 2] * rn[2];
+                cross3(t3, irn, rA);
+                invm = msim_inv;
+            } else inv_inertia_arm(&ba, rA, N, t3, ka);
             K = invm + dot3(t3, N);
         } else {
             float invmb = body_invmass(B, &bb), t4[3];
@@ -1154,8 +1164,16 @@ static int resolve(World *W, const Contact *k, CarCollHit *hit, CarCollWake wake
                 for (int i = 0; i < 3; i++) rs[q][i] -= cb.R[8 + i] * u;
             }
         }
+        {   /* an msim car's collision event (MW SuspensionRacer::OnCollision) */
+            float nA[3] = { -N[0], -N[1], -N[2] };
+            if (!A->ops) n2sim_msim_contact(A->s, B == NULL, pt, nA, va, mI);
+            if (B && !B->ops) n2sim_msim_contact(B->s, 0, pt, N, vb, I);
+        }
         if (B) apply_car(B, I, rB);
-        apply_car(A, mI, rA);
+        if (msw) {
+            acid_car_impulse(A->s, mI, rA0);
+            n2sim_msim_world_impulse(A->s, mI, rA, msIw);
+        } else apply_car(A, mI, rA);
         if (A->ops) A->ops->touch(A->obj, B && !B->ops);
         if (B && B->ops) B->ops->touch(B->obj, !A->ops);
         if (hit) {

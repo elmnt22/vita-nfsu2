@@ -3672,6 +3672,94 @@ static void ms_place(N2Sim *s)
     for (int i = 0; i < 4; i++) s->ms_spin[i] = 0;
     s->ms_live = 1;
 }
+/* A contact carcoll resolved on an msim car, handed on as MW's collision event
+   (SuspensionRacer::OnCollision 0x69e530, msim_on_collision): world = against a
+   track polygon (type 2 in MW, its Collision::Info from RigidBody::
+   ResolveWorldCollision 0x699410), else against another body. pt the contact
+   point, n the normal from the other side to this car, cv the contact point's
+   velocity before the impulse (Info +0x20), J the impulse on this car; Info
+   +0x5c is |J| / mass (0x6997d5), +0x50 the body's velocity. A wall touched
+   nose first at low speed arms MW's DoWallSteer (0x68ed50) for the next step. */
+void n2sim_msim_contact(N2Sim *s, int world, const float pt[3], const float n[3], const float cv[3], const float J[3])
+{
+    if (!s || !s->ms || !s->ms_live) return;
+    MsimCar *c = s->ms;
+    float pm[3], nm[3], cvm[3], bv[3];
+    u2m(pm, pt); u2m(nm, n); u2m(cvm, cv); u2m(bv, s->b.v);
+    float dv = s->b.mass > 0 ? len3(J) / s->b.mass : 0.0f;
+    msim_on_collision(c, world ? 1 : 0, dv, nm, pm, cvm, bv);
+}
+/* The moment an msim car meets a wall with (carcoll's contact against a track
+   polygon), as RigidBody::ResolveWorldCollision (MW 0x699410) builds it before
+   its solver: RBVehicle::ModifyCollision for the world (MW 0x68bd60, NFSC
+   0x6dd120) on the body's own mass and principal inertia:
+   - the inertia scaled by rigidbodyspecs WORLD_MOMENT_SCALE (+0x20; (3, 1.5, 3)
+     for every MW and Carbon racer, the "racers" class, rbspecs dump 11-30);
+   - the player's head-on hit (IsPlayer): the yaw inertia x 1 + HeadOnDamp 8 x
+     Ramp(-(n . v), 0, 5) x Ramp(-(n . forward), -1, 1) (MW 0x8aac1c / 0x8aac20,
+     NFSC 0x9e4edc / 0x9e4ee0), n the wall's normal towards the car;
+   - the arms taken from the centre of gravity with its height dropped: MW
+     SetCG(cg.x, 0, cg.z) always, NFSC the player's cg.y x 0.2 (0x9e4ed0),
+     another car's 0 (0x6dd274).
+   Out: 1 / mass, the world inverse inertia (row-major 3x3, UG2 world, tonnes
+   as the shared body) and the point the arms start from. 0 for a UG2 car. */
+int n2sim_msim_world_moment(const N2Sim *s, const float n[3], float *invmass, float Iw[9], float ref[3])
+{
+    if (!s || !s->ms || !s->ms_live) return 0;
+    const Body *b = &s->b; const MsimCar *c = s->ms;
+    static const float SCALE[3] = { 3.0f, 1.5f, 3.0f };   /* WORLD_MOMENT_SCALE x y z */
+    float ax[3][3], I[3], P[3], v[3], r[3], wr[3];
+    for (int i = 0; i < 3; i++) {                  /* MW right, up, forward in the UG2 world */
+        ax[0][i] = -b->R[4 + i]; ax[1][i] = b->R[8 + i]; ax[2][i] = b->R[i];
+    }
+    for (int k = 0; k < 3; k++) I[k] = c->inertia[k] * 0.001f;
+    ms_rb_pos(s, P);
+    if (s->human) {                                /* RBVehicle head-on: the yaw inertia */
+        for (int i = 0; i < 3; i++) r[i] = P[i] - b->pos[i];
+        cross(wr, b->w, r);
+        for (int i = 0; i < 3; i++) v[i] = b->v[i] + wr[i];
+        float nf = -(n[0] * ax[2][0] + n[1] * ax[2][1] + n[2] * ax[2][2]);
+        float nv = -(n[0] * v[0] + n[1] * v[1] + n[2] * v[2]);
+        if (nf >= -1.0f) {                         /* HeadOnDot */
+            float r1 = nv <= 0.0f ? 0.0f : nv >= 5.0f ? 1.0f : nv / 5.0f;
+            float r2 = (nf + 1.0f) * 0.5f; r2 = r2 < 0 ? 0 : r2 > 1 ? 1 : r2;
+            I[1] *= 8.0f * (r1 * r2) + 1.0f;
+        }
+    }
+    for (int k = 0; k < 9; k++) Iw[k] = 0;
+    for (int k = 0; k < 3; k++) {
+        float q = 1.0f / (I[k] * SCALE[k]);
+        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) Iw[i * 3 + j] += ax[k][i] * ax[k][j] * q;
+    }
+    float cy = (c->s.game == 1 && s->human) ? c->cog[1] * 0.2f : 0.0f;
+    for (int i = 0; i < 3; i++) ref[i] = P[i] + ax[0][i] * c->cog[0] + ax[1][i] * cy + ax[2][i] * c->cog[2];
+    *invmass = b->invmass;
+    return 1;
+}
+/* An impulse J at arm r (from n2sim_msim_world_moment's point) with that
+   world inverse inertia, on the shared body: msim takes the new motion up
+   at its next step (ms_moved) */
+void n2sim_msim_world_impulse(N2Sim *s, const float J[3], const float r[3], const float Iw[9])
+{
+    if (!s || !s->ms) return;
+    Body *b = &s->b;
+    float t[3], dw[3], P[3], o[3], dv[3];
+    cross(t, r, J);
+    for (int i = 0; i < 3; i++) dw[i] = Iw[i * 3] * t[0] + Iw[i * 3 + 1] * t[1] + Iw[i * 3 + 2] * t[2];
+    /* MW moves its origin by J / m and turns about it: the shared body's point
+       (b->pos) gets the turn's part too */
+    ms_rb_pos(s, P);
+    for (int i = 0; i < 3; i++) o[i] = b->pos[i] - P[i];
+    cross(dv, dw, o);
+    for (int i = 0; i < 3; i++) {
+        b->v[i] += J[i] * b->invmass + dv[i]; b->w[i] += dw[i]; b->p[i] = b->mass * b->v[i];
+    }
+    {   /* L so that body_refresh's w = L * (R^T Iinv R) gives w back (as ms_sync_out) */
+        float rt[16], m[16], mi[16];
+        transpose4(rt, b->R); mmul4013(m, b->Iinv, b->R); mmul4013(m, rt, m);
+        inv3(mi, m); xf441R(b->L, b->w, mi);
+    }
+}
 /* ---- the drawn body's own motion (MW CarRenderConn, per 1/60 s render tick) ----
    UpdateSteering, the wheel hop of UpdateTires, UpdateBodyAnimation and
    UpdateEngineAnimation on the car's own ecar attributes; the packet values
@@ -3920,10 +4008,12 @@ static void ms_frame(N2Sim *s, float dt)
                    (void *)s, s->time, s->ms_ai, c->ctl_steer, msim_GetWheelSteer(c, 0), c->ctl_gas, c->ctl_brake,
                    msim_GetGear(c), c->lin_vel[0], c->lin_vel[1], c->lin_vel[2], c->ang_vel[1], s->b.pos[0], s->b.pos[1]);
         if (on && s->human && half)
-            printf("mstrace t %.2f moved %d ai %d steerai %d in g %.2f b %.2f hb %.2f st %+.2f held %d | gear %d rpm %.0f v %.2f %.2f %.2f w %+.3f ground %d comp %.3f %.3f %.3f %.3f\n",
+            printf("mstrace t %.2f moved %d ai %d steerai %d in g %.2f b %.2f hb %.2f st %+.2f held %d | gear %d rpm %.0f v %.2f %.2f %.2f w %+.3f ground %d comp %.3f %.3f %.3f %.3f upz %.3f gny %.2f %.2f %.2f %.2f pos %.1f %.1f %.1f\n",
                    s->time, moved, s->ms_ai, s->in.steer_ai, c->ctl_gas, c->ctl_brake, s->in.handbrake, s->in.steer, s->held,
                    msim_GetGear(c), msim_GetRPM(c), c->lin_vel[0], c->lin_vel[1], c->lin_vel[2], c->ang_vel[1], c->num_on_ground,
-                   msim_GetCompression(c, 0), msim_GetCompression(c, 1), msim_GetCompression(c, 2), msim_GetCompression(c, 3));
+                   msim_GetCompression(c, 0), msim_GetCompression(c, 1), msim_GetCompression(c, 2), msim_GetCompression(c, 3),
+                   b->R[10], c->tire[0].normal[1], c->tire[1].normal[1], c->tire[2].normal[1], c->tire[3].normal[1],
+                   b->pos[0], b->pos[1], b->pos[2]);
     }
 #endif
     ms_sync_out(s);
@@ -4048,6 +4138,13 @@ int n2sim_use_msim(N2Sim *s, const char *car, const int levels[7], float ride_ra
     s->an_gchg = msim_GetGearChangeCount(s->ms); s->an_vok = 0; s->an_acc_t = 0;
     ms_body_mass(s);
     ms_place(s);
+#ifdef OPENUG2_SIM_PRE_H
+    if (getenv("OPENUG2_MSTRACE"))
+        printf("mstrace body %s mo %.3f %.3f %.3f com %.3f %.3f %.3f cog %.3f %.3f %.3f dim %.3f %.3f %.3f I %.0f %.0f %.0f m %.0f\n",
+               car, s->ms_mo[0], s->ms_mo[1], s->ms_mo[2], s->b.com[0], s->b.com[1], s->b.com[2],
+               s->ms->cog[0], s->ms->cog[1], s->ms->cog[2], s->ms->dim[0], s->ms->dim[1], s->ms->dim[2],
+               s->ms->inertia[0], s->ms->inertia[1], s->ms->inertia[2], s->ms->mass);
+#endif
     return 1;
 }
 int n2sim_is_msim(const N2Sim *s) { return s->ms != NULL; }
