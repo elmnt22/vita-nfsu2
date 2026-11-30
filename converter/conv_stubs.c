@@ -9,6 +9,15 @@ STUB(carfx_default) STUB(carfx_loaded) STUB(carfx_material) STUB(carfx_paint) ST
 STUB(vita_add_variant) STUB(vita_alias_program) STUB(vita_set_dof)
 STUB(vu_ColorMask) STUB(vu_Disable) STUB(vu_Enable) STUB(vu_GetBooleanv) STUB(vu_GetUniformfv)
 STUB(vu_IsEnabled) STUB(vu_LinkProgram) STUB(vu_Uniform) STUB(vu_UseProgram) STUB(vu_select)
+STUB(vu_DepthMask) STUB(vu_BlendFunc) STUB(vu_BlendFuncSeparate) STUB(sim_wheel_census)
+STUB(carfx_use_game) STUB(carfx_game_material) STUB(carfx_vinyl)
+int vita_calib_phase;   /* render.c gfx mode 4 (Vita only) */
+/* add-on car liveries (livery*.c) are game-only: shop.c asks livery_game first, never past it here */
+int livery_game(const char *car) { (void)car; return 0; }
+int livery_available(const char *car) { (void)car; return 0; }
+STUB(livery_colour_list) STUB(livery_decal_list) STUB(livery_decal_zone_label) STUB(livery_part_by_name)
+STUB(livery_part_name) STUB(livery_preset_label) STUB(livery_presets_unique) STUB(livery_store_get)
+STUB(livery_store_put) STUB(livery_vinyl_groups) STUB(livery_vinyl_slots) STUB(livery_vinyls)
 
 /* shop.c links in for its screens' cache (shop_build_cache); the rest of
  * the shop reaches career, profile, performance, music and HUD code the

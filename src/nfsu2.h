@@ -1923,6 +1923,16 @@ static int n2_decal_used(const N2CarConfig *cfg, int loc) {
     for (int n = 0; cfg && n < N2_DECAL_SLOTS; n++) if (cfg->decal[loc][n]) return 1;
     return 0;
 }
+/* An add-on car's livery decals (main.c livery_decals_for, livery.h): the texture key each of
+   its zones' slots takes, by location (MW zone z = location z + 1; the MW zones have no hood),
+   for the meshes of that car only (<car>_...); they stand in for cfg's decals. Set by the
+   caller before n2_load_car, like n2_own_slot_keys. */
+static char n2_livery_decal_car[32];
+static uint32_t n2_livery_decal[N2_DECAL_LOCS][N2_DECAL_SLOTS];
+static int n2_livery_decal_of(const char *mesh) {
+    size_t l = strlen(n2_livery_decal_car);
+    return l && !strncmp(mesh, n2_livery_decal_car, l) && mesh[l] == '_';
+}
 /* -2: not a decal mesh; -1: a decal mesh not wanted; else its location */
 /* The opening part a car mesh rides on, as GLOBALB chunk 0x34608 maps car
    slots (0x620ae0 reads it per mesh): hood 9 / HOOD_UNDER 0x19 -> the hood,
@@ -1949,14 +1959,27 @@ static int n2_car_decal_loc(const unsigned char *d, long beg, long end, const N2
     int wb = wd && wd < at;
     if (wb && (wd[5] < '1' || wd[5] > '9' || !cfg || cfg->parts[N2_PART_WIDE] != 1 + (wd[5] - '0'))) return -1;
     char car[64]; size_t cl = (size_t)(at - name); memcpy(car, name, cl); car[cl] = 0;
+    /* an MW / Carbon add-on car keeps every kit's zone meshes, <CAR>_KITnn_DECAL_<loc>: only
+       the fitted kit's (KIT00 stock, a KITnn body is wide body n, parts[N2_PART_WIDE] = 1 + n)
+       count, and a KITnn (n >= 1) one is that wide body's own (no retail UG2 car has these) */
+    const char *kt = strstr(car, "_KIT");
+    if (kt && kt[4] >= '0' && kt[4] <= '9' && kt[5] >= '0' && kt[5] <= '9' && !kt[6]) {
+        int kn = (kt[4] - '0') * 10 + (kt[5] - '0');
+        int fitted = cfg && cfg->parts[N2_PART_WIDE] > 1 ? cfg->parts[N2_PART_WIDE] - 1 : 0;
+        if (kn != fitted) return -1;
+        wb = kn > 0;
+    }
+    int liv = n2_livery_decal_of(name);
     N2Leaf h[2]; int nh = 0;
     n2_find_leaves(d, beg, end, 0x00134011u, h, &nh, 2);
     if (nh < 1 || h[0].size < 0x40) return -1;
     const unsigned char *p = d + h[0].off;
     for (int loc = 0; loc < N2_DECAL_LOCS; loc++) {
-        if (!n2_decal_used(cfg, loc)) continue;
+        int used = 0;
+        if (liv) for (int n = 0; n < N2_DECAL_SLOTS; n++) used |= n2_livery_decal[loc][n] != 0;
+        if (liv ? !used : !n2_decal_used(cfg, loc)) continue;
         if (loc >= 3 ? (cfg->parts[N2_PART_WIDE] > 1) != wb : wb) continue;   /* a wide body's panels: its own */
-        const char *size = cfg->decal_layout[loc] == 2 ? "SMALL" : "MEDIUM";
+        const char *size = !liv && cfg->decal_layout[loc] == 2 ? "SMALL" : "MEDIUM";   /* MW zones: all MEDIUM */
         for (int sh = 0; sh < 3; sh++) {
             char full[128];
             snprintf(full, sizeof full, "%s_DECAL_%s_%s_%s_A", car, n2_decal_loc_name[loc], n2_decal_shape_name[sh], size);
@@ -2885,6 +2908,9 @@ static int n2_car_chunk(const unsigned char *d,uint32_t tag,long ds,long end,voi
                     char dn[16]; snprintf(dn, sizeof dn, "DUMMY_DECAL%d", j + 1);
                     if (key == n2_bstr(dn, 0xffffffffu)) n = j;
                 }
+                /* MW: the number's two digits, DECAL_<zone>_TEX6 / TEX7 (UpdateDecalTextures 0x74da80) */
+                if (key == n2_bstr("DUMMY_NUMBER_LEFT", 0xffffffffu)) n = 6;
+                if (key == n2_bstr("DUMMY_NUMBER_RIGHT", 0xffffffffu)) n = 7;
                 if (n < 0) continue;
                 int before = scene->count;
                 n2_add_pair(d, vtx[0], idx[0], N2_CAR_MISC, scene, 36, 28,

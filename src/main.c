@@ -64,6 +64,7 @@
 #include "xpcity.h"
 #include "addcar.h"
 #include "livery.h"   /* add-on car liveries (LIVERY_PLAN.md L1-L3): addon_livery_skin */
+#include "livery_store.h"   /* L4 / L5: the livery a config names (LIVERY_CFG_ID), its side record */
 #include "msim.h"
 #include "carconv.h"   /* CC_VERSION */
 static int n2_find_record(const unsigned char *g, long len, const char *name, unsigned char *out);
@@ -297,6 +298,10 @@ static int g_tt_cust_back;   /* the FE Test Track (entry 2) quit: the Car Shop o
 static int g_shop_career, g_crib_parts_pending, g_crib_from_main;
 static int g_career_from_wmap;   /* 0x85ba67: the race was started from the crib World Map (StartCareerEventFromWorldMap) */
 static const unsigned char *g_cshop_pending;
+/* L4b: the Quick Race car select's preset livery variant of the stock add-on car in view (its
+   PresetName, "" = the plain car) and that car */
+static char g_qr_livery[32], g_qr_livery_car[32];
+static void qr_livery_restore(const char *car);
 static int g_cshop_dirty;   /* a career Car Shop changed the car since the last save */
 static int g_cshop_saving;   /* the career shop's way-out save check is up (GitHub #3 S4) */
 static int g_car_reload;   /* a profile load / delete: the car again from the stock files + its garage line */
@@ -344,17 +349,60 @@ static int g_rim_outer;   /* the car's OUTER_RADIUS (record +0xdc): which rim si
    wear the composited skin (vinyls, door lines; car_skin_update). None is
    in a texture pack. They join the keys a car's meshes resolve against, so
    the meshes that wear the skin keep the key. */
-#define SKIN_KEYS 5
+#define SKIN_KEYS 6   /* the five above, then an add-on car's <SRC>_SKIN1 (below) */
 static uint32_t g_skin_key[SKIN_KEYS];
 static uint32_t skin_hash(const char *s) { uint32_t h = 0xffffffffu; for (; *s; s++) h = h * 33u + (unsigned char)*s; return h; }
-static int skin_keys_add(const char *car, uint32_t *keys, int n, int cap) {
+/* car's skin keys. An add-on car whose geometry comes from another folder of its own game
+   (IMPREZASTI06 = MW CARS/IMPREZAWRX) keeps that folder's names in its material slots, so its
+   painted panels say <SRC>_SKIN1: key 5 (0 for every other car). */
+static void skin_keys_of(const char *car, uint32_t key[SKIN_KEYS]) {
     char nm[96];
-    snprintf(nm, sizeof nm, "%s_SKIN1", car); g_skin_key[0] = skin_hash(nm);
-    snprintf(nm, sizeof nm, "%s_SKIN1B", car); g_skin_key[1] = skin_hash(nm);
-    g_skin_key[2] = skin_hash("GLOBAL_SKIN1");
-    g_skin_key[3] = 0xa7366ae6u; g_skin_key[4] = 0x3c84d757u;
+    snprintf(nm, sizeof nm, "%s_SKIN1", car); key[0] = skin_hash(nm);
+    snprintf(nm, sizeof nm, "%s_SKIN1B", car); key[1] = skin_hash(nm);
+    key[2] = skin_hash("GLOBAL_SKIN1");
+    key[3] = 0xa7366ae6u; key[4] = 0x3c84d757u;
+    int ai = addcar_index(car);
+    const char *src = ai >= 0 ? addcar_src(ai) : NULL;
+    key[5] = 0;
+    if (src && strcmp(src, car)) { snprintf(nm, sizeof nm, "%s_SKIN1", src); key[5] = skin_hash(nm); }
+}
+/* an add-on car's livery decals (livery.h) for the car about to load: n2_livery_decal, which
+   n2_load_car's decal zones take in place of cfg's. Only an MW add-on car with a livery reads
+   anything. */
+/* the livery a config names for car (L4 / L5: LIVERY_CFG_ID, the side record); with no id the
+   livery.txt test line. 0 = plain paint (a UG2 car, no livery, its files missing, an id the
+   side record does not know: an old save). */
+static int livery_spec_of(const char *car, const N2CarConfig *cfg, LiverySpec *s) {
+    if (!car || !livery_game(car)) return 0;
+    uint32_t id = cfg ? LIVERY_CFG_ID(cfg) : 0;
+    if (id) return livery_store_get(id, s) && s->game == livery_game(car) && livery_available(car);
+    return livery_test_spec(car, s) && livery_available(car);
+}
+/* the car about to load and its config's livery (its decals go in with the model) */
+static struct { char car[32]; uint32_t id; int on; LiverySpec spec; } g_livsel;
+static void livery_select(const char *car, const N2CarConfig *cfg) {
+    uint32_t id = cfg ? LIVERY_CFG_ID(cfg) : 0;
+    if (!car || (!strcmp(g_livsel.car, car) && g_livsel.id == id)) return;
+    snprintf(g_livsel.car, sizeof g_livsel.car, "%s", car);
+    g_livsel.id = id;
+    g_livsel.on = livery_spec_of(car, cfg, &g_livsel.spec);
+}
+static void livery_decals_for(const char *car) {
+    memset(n2_livery_decal, 0, sizeof n2_livery_decal); n2_livery_decal_car[0] = 0;
+    LiverySpec s; uint32_t key[LIVERY_DECAL_ZONES][LIVERY_DECAL_SLOTS];
+    memset(key, 0, sizeof key);
+    int on = !strcmp(g_livsel.car, car) ? g_livsel.on : livery_spec_of(car, NULL, &s);
+    if (on && !strcmp(g_livsel.car, car)) s = g_livsel.spec;
+    if (!on || !livery_decal_keys(&s, key)) return;
+    for (int z = 0; z < LIVERY_DECAL_ZONES && z + 1 < N2_DECAL_LOCS; z++)
+        for (int j = 0; j < LIVERY_DECAL_SLOTS && j < N2_DECAL_SLOTS; j++) n2_livery_decal[z + 1][j] = key[z][j];
+    snprintf(n2_livery_decal_car, sizeof n2_livery_decal_car, "%s", car);
+}
+static int skin_keys_add(const char *car, uint32_t *keys, int n, int cap) {
+    skin_keys_of(car, g_skin_key);
+    livery_decals_for(car);   /* add-on car liveries: its decals (livery.h) */
     for (int i = 0; i < SKIN_KEYS; i++) n2_own_slot_keys[i] = g_skin_key[i];
-    for (int i = 0; keys && i < SKIN_KEYS && n < cap; i++) keys[n++] = g_skin_key[i];
+    for (int i = 0; keys && i < SKIN_KEYS && n < cap; i++) if (g_skin_key[i]) keys[n++] = g_skin_key[i];
     return n;
 }
 static int skin_key(uint32_t k) {
@@ -1873,7 +1921,7 @@ static void garage_restore_car(const char *car) {
     N2CarConfig c; char rim[16] = ""; int rs = 0;
     if (garage_load_car(car, &c, rim, &rs)) {
         g_shop_req = c; g_shop_req_pending = 1;
-    }
+    } else qr_livery_restore(car);   /* a stock car: its preset livery variant, or none (L4b) */
     /* GitHub #13: a stock car (no tuned slot) or a build without rims wears
        its own wheel (NFSU style 1 = the car's stock wheel mesh); before, the
        previous car's rims stayed on every car switched to */
@@ -1903,6 +1951,22 @@ static void garage_restore_car(const char *car) {
 
 /* debug tunables — defaults match the previously hard-coded constants, so a
  * normal build behaves exactly as before; `make debug` adds an ImGui panel. */
+/* the stock car in view wears the car select's preset livery variant (or drops one): its
+   config as fitted with LIVERY_CFG_ID set, through the Car Shop's request */
+static void qr_livery_restore(const char *car) {
+    if (g_gslot >= 0 || g_career_mode || !livery_game(car)) return;
+    extern DbgState g_dbg;
+    uint32_t id = 0;
+    if (g_qr_livery[0] && !strcmp(g_qr_livery_car, car)) {
+        LiveryPreset p;
+        if (livery_preset_find(livery_game(car), g_qr_livery, &p)) id = livery_store_put(&p.spec, 1);
+    }
+    N2CarConfig c = g_dbg.mod_current;
+    if (LIVERY_CFG_ID(&c) == id) return;
+    LIVERY_CFG_ID(&c) = id;
+    g_shop_req = c; g_shop_req_pending = 1;
+    printf("quick race: %s wears %s\n", car, id ? g_qr_livery : "its plain paint");
+}
 DbgState g_dbg = {
     .body_kit_request = -1, .mod_request_slot = -1, .vinyl_request = -1,
     .freecam = 0, .speed = 0.6f,
@@ -3186,8 +3250,13 @@ static int prepare_car_switch(CarSwitchCandidate *candidate,
                               const char *dataroot, const char *name) {
     uint32_t sk[SKIN_KEYS], ok[8];
     memcpy(sk, g_skin_key, sizeof sk); memcpy(ok, n2_own_slot_keys, sizeof ok);
+    char lc[sizeof n2_livery_decal_car]; uint32_t ld[N2_DECAL_LOCS][N2_DECAL_SLOTS];   /* livery decals, as the keys */
+    memcpy(lc, n2_livery_decal_car, sizeof lc); memcpy(ld, n2_livery_decal, sizeof ld);
+    char sc[sizeof g_livsel.car]; uint32_t sid = g_livsel.id; memcpy(sc, g_livsel.car, sizeof sc);   /* the player's livery pick */
     int r = prepare_car_switch_(candidate, dataroot, name);
+    if (strcmp(sc, g_livsel.car) || sid != g_livsel.id) { N2CarConfig pc; memset(&pc, 0, sizeof pc); LIVERY_CFG_ID(&pc) = sid; g_livsel.car[0] = 0; livery_select(sc, &pc); }
     memcpy(g_skin_key, sk, sizeof sk); memcpy(n2_own_slot_keys, ok, sizeof ok);
+    memcpy(n2_livery_decal_car, lc, sizeof lc); memcpy(n2_livery_decal, ld, sizeof ld);
     return r;
 }
 /* CARPART_LOD of a car seen from the camera: CarRenderInfo::Render 0x620ae0
@@ -3234,6 +3303,7 @@ static int prepare_car_switch_(CarSwitchCandidate *candidate,
     candidate->nkeys = candidate->texdata
         ? n2_car_tex_keys(candidate->texdata, candidate->texlen,
                           candidate->keys, 512) : 0;
+    livery_select(name, g_load_cfg);   /* the livery (decals) of the config it loads with: none for a stock car */
     candidate->nkeys = skin_keys_add(name, candidate->keys, candidate->nkeys, 512);
     if (candidate->nkeys < 512) candidate->keys[candidate->nkeys++] = N2_AUDIO_SKIN;   /* 0x631e20 */
     hitch_mark("car.read");
@@ -4976,9 +5046,39 @@ static GpuMesh neon_piece(float u0, float u1) {
     q.nidx = 6;
     return q;
 }
+/* an add-on car's livery decal (n2_livery_decal): its own game's art (livery_shared_tex),
+   cached apart from UG2's (the same NAME_SHAPE names exist in both games' packs) */
+static struct { uint32_t key; GLuint tex; } g_liv_decal[32]; static int g_nliv_decal;
+static GLuint livery_decal_tex(const char *car, uint32_t key) {
+    for (int c = 0; c < g_nliv_decal; c++) if (g_liv_decal[c].key == key) return g_liv_decal[c].tex;
+    if (g_nliv_decal >= 32) return 0;
+    LiveryTex lt; GLuint id = 0;
+    if (livery_shared_tex(livery_game(car), key, &lt)) {
+        N2Tex t; memset(&t, 0, sizeof t);
+        t.w = lt.w; t.h = lt.h;
+        t.rgb = (unsigned char *)malloc((size_t)lt.w * lt.h * 3); t.alpha = (unsigned char *)malloc((size_t)lt.w * lt.h);
+        if (t.rgb && t.alpha) {
+            if (lt.fmt == LIVERY_TEX_DXT3) n2_dxt3(lt.data, lt.w, lt.h, t.rgb, t.alpha);
+            else if (lt.fmt == LIVERY_TEX_DXT1) { free(t.rgb); free(t.alpha); t.rgb = NULL; t.alpha = NULL; n2_car_dxt1(lt.data, &t); }
+            else for (long i = 0; i < (long)lt.w * lt.h; i++) {   /* A8R8G8B8: B G R A bytes */
+                t.rgb[i * 3] = lt.data[i * 4 + 2]; t.rgb[i * 3 + 1] = lt.data[i * 4 + 1]; t.rgb[i * 3 + 2] = lt.data[i * 4]; t.alpha[i] = lt.data[i * 4 + 3];
+            }
+            if (t.rgb) {
+                id = upload_tex(&t);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            }
+        }
+        printf("livery: %s: decal %08x %dx%d (format %d)\n", car, (unsigned)key, lt.w, lt.h, lt.fmt);
+        free(t.rgb); free(t.alpha); livery_tex_free(&lt);
+    } else printf("livery: %s: decal texture %08x not in its game's CARS/TEXTURES.BIN\n", car, (unsigned)key);
+    g_liv_decal[g_nliv_decal].key = key; g_liv_decal[g_nliv_decal++].tex = id;
+    return id;
+}
 static GLuint decal_tex(const char *dataroot, const N2CarConfig *cfg, unsigned char car_decal) {
     int ln = (car_decal & 63) - 1, loc = ln / N2_DECAL_SLOTS, n = ln % N2_DECAL_SLOTS, sh = car_decal >> 6;
     if (ln < 0 || loc >= N2_DECAL_LOCS || sh > 2) return 0;
+    if (n2_livery_decal_car[0]) return n2_livery_decal[loc][n] ? livery_decal_tex(n2_livery_decal_car, n2_livery_decal[loc][n]) : 0;
     uint32_t nm = cfg->decal[loc][n];
     if (!nm) return 0;
     char suf[16]; snprintf(suf, sizeof suf, "_%s", n2_decal_shape_name[sh]);
@@ -5004,16 +5104,54 @@ static GLuint decal_tex(const char *dataroot, const N2CarConfig *cfg, unsigned c
    touches carry the composite (alpha 255), the rest show the paint, which is the livery's base
    paint (g_liv_paint) on every painted mesh. Built once per change, like the vinyl skin below.
    A UG2 car, or an add-on car without a livery or its files, takes the path below unchanged. */
-static struct { char car[32]; int on; LiverySpec spec; } g_liv;   /* the car's line, read once per car */
+static struct { char car[32]; uint32_t id; int on; LiverySpec spec; } g_liv;   /* the car's livery, looked up once per car / id */
 static int g_liv_paint_ok; static float g_liv_paint[3];
 static unsigned liv_ticks(void) { return SDL_GetTicks(); }
+/* the skin texture of a composite (LIVERY_SIZE^2 rgba + cover) at side S: the texels the
+   livery touches carry it (alpha = cover), the rest the base paint; at S 256 each texel is
+   the box under it, colours weighted by cover */
+static GLuint livery_skin_tex(const unsigned char *rgba, const unsigned char *cover, const unsigned char base[4], int S)
+{
+    GLuint id = 0;
+    N2Tex t; memset(&t, 0, sizeof t);
+    t.w = t.h = S;
+    t.rgb = (unsigned char *)malloc((size_t)S * S * 3);
+    t.alpha = (unsigned char *)malloc((size_t)S * S);
+    if (t.rgb && t.alpha) {
+        int f = LIVERY_SIZE / S;   /* 1, or 2 */
+        for (int y = 0; y < S; y++)
+            for (int x = 0; x < S; x++) {
+                unsigned sum[3] = { 0, 0, 0 }, cv = 0;
+                for (int j = 0; j < f; j++)
+                    for (int i = 0; i < f; i++) {
+                        long si = (long)(y * f + j) * LIVERY_SIZE + x * f + i;
+                        cv += cover[si];
+                        for (int c = 0; c < 3; c++) sum[c] += rgba[si * 4 + c] * (unsigned)cover[si];
+                    }
+                long o = (long)y * S + x;
+                for (int c = 0; c < 3; c++) t.rgb[o * 3 + c] = cv ? (unsigned char)((sum[c] + cv / 2) / cv) : base[c];
+                t.alpha[o] = (unsigned char)((cv + (unsigned)(f * f) / 2) / (unsigned)(f * f));
+            }
+#ifdef __vita__
+        t.prehalved = 1;
+#endif
+        id = upload_tex(&t);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    free(t.rgb); free(t.alpha);
+    return id;
+}
 static int addon_livery_skin(const char *car, const N2CarConfig *cfg)
 {
-    if (strcmp(g_liv.car, car)) {   /* a new car: no file is read unless it is an MW add-on car */
+    uint32_t id = cfg ? LIVERY_CFG_ID(cfg) : 0;
+    if (strcmp(g_liv.car, car) || g_liv.id != id) {   /* a new car / livery: no file is read unless it is an add-on car */
         snprintf(g_liv.car, sizeof g_liv.car, "%s", car);
+        g_liv.id = id;
         g_liv.on = g_liv_paint_ok = 0;
         livery_set_clock(liv_ticks);
-        if (livery_game(car)) g_liv.on = livery_test_spec(car, &g_liv.spec) && livery_available(car);
+        g_liv.on = livery_spec_of(car, cfg, &g_liv.spec);
+        livery_select(car, cfg);
     }
     if (!g_liv.on) return 0;
     LiverySpec s = g_liv.spec;
@@ -5031,9 +5169,11 @@ static int addon_livery_skin(const char *car, const N2CarConfig *cfg)
     const int S = getenv("OPENUG2_SKIN_SIZE") ? atoi(getenv("OPENUG2_SKIN_SIZE")) == 256 ? 256 : LIVERY_SIZE : LIVERY_SIZE;
 #endif
     char sig[sizeof g_skin_sig];
-    snprintf(sig, sizeof sig, "LIVERY %s %s %x %x %x:%x:%x:%x %x %d", car, s.preset, (unsigned)s.paint, (unsigned)s.vinyl,
-             (unsigned)s.colour[0], (unsigned)s.colour[1], (unsigned)s.colour[2], (unsigned)s.colour[3], (unsigned)s.base_rgba, S);
+    snprintf(sig, sizeof sig, "LIVERY %s %s %x %x %x:%x:%x:%x %x %d %x", car, s.preset, (unsigned)s.paint, (unsigned)s.vinyl,
+             (unsigned)s.colour[0], (unsigned)s.colour[1], (unsigned)s.colour[2], (unsigned)s.colour[3], (unsigned)s.base_rgba, S,
+             (unsigned)livery_spec_key(&s));
     if (!strcmp(sig, g_skin_sig)) return 1;
+    if (livery_pending(car, &s)) return 0;   /* Carbon: baking on a worker; the car as before until then */
     snprintf(g_skin_sig, sizeof g_skin_sig, "%s", sig);
     skin_keys_add(car, NULL, 0, 0);
     uint32_t t0 = SDL_GetTicks();
@@ -5042,37 +5182,12 @@ static int addon_livery_skin(const char *car, const N2CarConfig *cfg)
     int ok = rgba && cover && livery_build(car, &s, rgba, cover);
     uint32_t t1 = SDL_GetTicks();
     if (g_skin_tex) { glDeleteTextures(1, &g_skin_tex); g_skin_tex = 0; }
-    N2Tex t; memset(&t, 0, sizeof t);
-    t.w = t.h = S;
-    t.rgb = ok ? (unsigned char *)malloc((size_t)S * S * 3) : NULL;
-    t.alpha = ok ? (unsigned char *)malloc((size_t)S * S) : NULL;
-    if (t.rgb && t.alpha) {
-        int f = LIVERY_SIZE / S;   /* 1, or 2: each texel the box under it, colours weighted by cover */
-        for (int y = 0; y < S; y++)
-            for (int x = 0; x < S; x++) {
-                unsigned sum[3] = { 0, 0, 0 }, cv = 0;
-                for (int j = 0; j < f; j++)
-                    for (int i = 0; i < f; i++) {
-                        long si = (long)(y * f + j) * LIVERY_SIZE + x * f + i;
-                        cv += cover[si];
-                        for (int c = 0; c < 3; c++) sum[c] += rgba[si * 4 + c] * (unsigned)cover[si];
-                    }
-                long o = (long)y * S + x;
-                for (int c = 0; c < 3; c++) t.rgb[o * 3 + c] = cv ? (unsigned char)((sum[c] + cv / 2) / cv) : base[c];
-                t.alpha[o] = (unsigned char)((cv + (unsigned)(f * f) / 2) / (unsigned)(f * f));
-            }
-#ifdef __vita__
-        t.prehalved = 1;
-#endif
-        g_skin_tex = upload_tex(&t);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    }
+    if (ok) g_skin_tex = livery_skin_tex(rgba, cover, base, S);
     if (rgba && ok && getenv("OPENUG2_LIVERY_DUMP")) {   /* the 512 composite, raw RGBA (sim check) */
         FILE *df = fopen(getenv("OPENUG2_LIVERY_DUMP"), "wb");
         if (df) { fwrite(rgba, 4, (size_t)N, df); fclose(df); }
     }
-    free(t.rgb); free(t.alpha); free(rgba); free(cover);
+    free(rgba); free(cover);
     printf("livery: %s: %s %s, vinyl %s, paint %s: skin %s at %d, composite %u ms, upload %u ms\n", car,
            s.preset[0] && strcmp(s.preset, "custom") ? "preset" : "custom", s.preset, livery_part_name(s.game, s.vinyl),
            livery_part_name(s.game, s.paint), g_skin_tex ? "built" : "FAILED", S, (unsigned)(t1 - t0), (unsigned)(SDL_GetTicks() - t1));
@@ -6315,6 +6430,48 @@ static void rt_opp_look_free(int k)
    (CompositeSkin 0x61d790 under DUMMY_SKIN<k>: vinyl layers + colours, door
    lines, the accent swatches -- car_skin_update's composite) and the rims
    (slot 0x1d, its OUTER_RADIUS size fitted to the model's wheel). */
+/* L5: an add-on opponent wears one of its car's own presets, as the source games' rivals ride
+   preset cars (MW PresetCar BLn / CS_CAR_nn ...). No exe rule says which of a car's presets an
+   AI racer takes (the MW decomp's SetRandomParts is the player's Quick Race gamble), so the
+   pick is deterministic per (car, opponent slot): livery_opponent_pick, plain paint one time
+   in (presets + 1). Composited here, at load, into the opponent's skin (one LIVERY_SIZE
+   scratch, freed at once; 256 on the Vita): nothing per frame. 1 = the skin is the livery. */
+static int rt_opp_livery(int k, const char *car)
+{
+    if (!livery_game(car) || !livery_available(car)) return 0;
+    static LiveryPreset P[16];
+    int n = livery_presets_unique(car, P, 16), pick = livery_opponent_pick(car, k, n);
+    if (pick < 0) return 0;
+    LiverySpec s = P[pick].spec;
+    unsigned char base[4];
+    int paint = livery_base_colour(&s, base);
+    if (!paint) {   /* no paint part: its own paint under the vinyl */
+        for (int c = 0; c < 3; c++) base[c] = g_rt.olook[k].paint_on ? (unsigned char)(g_rt.olook[k].paint[c] * 255.0f + 0.5f) : 128;
+        s.base_rgba = base[0] | base[1] << 8 | base[2] << 16 | 0x80u << 24;
+    }
+#ifdef __vita__
+    const int S = 256;
+#else
+    const int S = getenv("OPENUG2_SKIN_SIZE") && atoi(getenv("OPENUG2_SKIN_SIZE")) == 256 ? 256 : LIVERY_SIZE;
+#endif
+    uint32_t t0 = SDL_GetTicks();
+    for (int w = 0; w < 400 && livery_pending(car, &s); w++) SDL_Delay(1);   /* Carbon: its worker bake, at load */
+    const long N = (long)LIVERY_SIZE * LIVERY_SIZE;
+    unsigned char *rgba = (unsigned char *)malloc((size_t)N * 4), *cover = (unsigned char *)malloc((size_t)N);
+    int ok = rgba && cover && livery_build(car, &s, rgba, cover);
+    if (ok) g_rt.olook[k].skin = livery_skin_tex(rgba, cover, base, S);
+    free(rgba); free(cover);
+    if (!g_rt.olook[k].skin) return 0;
+    if (paint) {
+        g_rt.olook[k].paint_on = 1;
+        for (int c = 0; c < 3; c++) g_rt.olook[k].paint[c] = base[c] / 255.0f;
+    }
+    skin_keys_of(car, g_rt.olook[k].skey);
+    char lab[40]; livery_preset_label(&P[pick], lab, sizeof lab);
+    printf("opponent %d look: %s livery preset %s (%s), vinyl %s, paint %s, skin at %d, %u ms\n", k, car, P[pick].name, lab,
+           livery_part_name(s.game, s.vinyl), livery_part_name(s.game, s.paint), S, (unsigned)(SDL_GetTicks() - t0));
+    return 1;
+}
 static void rt_opp_look(int k, const char *dataroot, const CarSwitchCandidate *v, const char *car)
 {
     rt_opp_look_free(k);
@@ -6325,8 +6482,9 @@ static void rt_opp_look(int k, const char *dataroot, const CarSwitchCandidate *v
         g_rt.olook[k].paint_on = 1; g_rt.olook[k].paint_mat = bp->mat;
         for (int c = 0; c < 3; c++) g_rt.olook[k].paint[c] = bp->rgb[c] / 255.0f;
     }
+    int liv = rt_opp_livery(k, car);   /* an add-on car's preset livery (L5) */
     if (!g_rt.ocfg_on[k]) return;
-    {   /* the skin (as car_skin_update) */
+    if (!liv) {   /* the skin (as car_skin_update) */
         static const char *const defcol[3] = { "VINYL_L1_COLOR09", "VINYL_L1_COLOR02", "VINYL_L2_COLOR11" };
         VinylLayer L[VINYL_LAYERS]; memset(L, 0, sizeof L);
         int nv = 0;
@@ -6382,11 +6540,7 @@ static void rt_opp_look(int k, const char *dataroot, const CarSwitchCandidate *v
             }
             free(t.rgb); free(t.alpha); free(px);
         }
-        char nm[96];
-        snprintf(nm, sizeof nm, "%s_SKIN1", car); g_rt.olook[k].skey[0] = skin_hash(nm);
-        snprintf(nm, sizeof nm, "%s_SKIN1B", car); g_rt.olook[k].skey[1] = skin_hash(nm);
-        g_rt.olook[k].skey[2] = skin_hash("GLOBAL_SKIN1");
-        g_rt.olook[k].skey[3] = 0xa7366ae6u; g_rt.olook[k].skey[4] = 0x3c84d757u;
+        skin_keys_of(car, g_rt.olook[k].skey);
         printf("opponent %d look: %s skin %s (%d vinyl layer%s %s%s%s, %d accent%s, door lines%s, %u ms), paint %08x = %d,%d,%d\n",
                k, car, g_rt.olook[k].skin ? "built" : "empty", nv, nv == 1 ? "" : "s",
                L[0].part ? L[0].part->tex : "-", L[1].part ? " " : "", L[1].part ? L[1].part->tex : "", nacc, nacc == 1 ? "" : "s",
@@ -15725,17 +15879,19 @@ static int fe_key(SDL_Keycode k) {
    (GLOBALB 0x34600; 6 PEUGOT106 and 7 CORSA are not in the US game,
    0x5022c0) that are in CARS/, with their make (+0xc0) and the stock car's
    slider values; "My Cars" = a garage-saved configuration. */
-static ShopCar g_fe_stock[128]; static int g_fe_nstock;   /* 128: World Expansion: Cars */
-static ShopCar g_fe_cars[128 + GARAGE_NSLOT]; static int g_fe_ncars;
+static ShopCar g_fe_stock[288]; static int g_fe_nstock;   /* World Expansion: Cars and their preset liveries (L4b) */
+static ShopCar g_fe_cars[288 + GARAGE_NSLOT]; static int g_fe_ncars;
 /* the shop's id of the current car: "<folder>" stock, "<folder>#<slot>" tuned */
 static const char *fe_car_id(const char *carname) {
-    static char id[48];
+    static char id[80];
     garage_id(id, sizeof id, carname, g_gslot);
+    if (g_gslot < 0 && g_qr_livery[0] && !strcmp(g_qr_livery_car, carname))   /* L4b: its preset livery variant */
+        snprintf(id + strlen(id), sizeof id - strlen(id), "@%s", g_qr_livery);
     return id;
 }
 static void fe_quick_race_data(Shop *fe, const char *carname, char (*carlist)[64], int ncars) {
     if (!g_fe_nstock)
-        for (int t = 0; t < airace_ntypes() && g_fe_nstock < 128; t++) {
+        for (int t = 0; t < airace_ntypes() && g_fe_nstock < 270; t++) {
             if (t == 6 || t == 7) continue;
             if (t > 30 && !addcar_is_type(t)) continue;   /* traffic; add-on cars from 46 on */
             const char *nm = airace_type_name(t);
@@ -15754,6 +15910,19 @@ static void fe_quick_race_data(Shop *fe, const char *carname, char (*carlist)[64
             float st[3]; perf_car_stats(built, st);
             c->accel = st[0]; c->top_speed = st[1]; c->handling = st[2];
             if (getenv("OPENUG2_STATS_DUMP")) printf("stats %-14s acc %.3f top %.3f hnd %.3f rating %.0f\n", nm, st[0], st[1], st[2], perf_rating(built));   /* test aid */
+            /* L4b: an add-on car's preset liveries follow it as variants of the stock car
+               ("<car> (cover)"), identical liveries once; only with its livery files */
+            if (livery_game(nm) && livery_available(nm)) {
+                static LiveryPreset P[16];
+                int np = livery_presets_unique(nm, P, 16);
+                for (int k = 0; k < np && g_fe_nstock < (int)(sizeof g_fe_stock / sizeof g_fe_stock[0]); k++) {
+                    ShopCar *vc = &g_fe_stock[g_fe_nstock++];
+                    *vc = *c;
+                    snprintf(vc->variant, sizeof vc->variant, "%s", P[k].name);
+                    livery_preset_label(&P[k], vc->vlabel, sizeof vc->vlabel);
+                }
+                if (np) printf("quick race: %s: %d preset livery variant%s\n", nm, np, np == 1 ? "" : "s");
+            }
         }
     /* GetCarFiltered's walk: the stock cars (FEStockCar records), then the tuned
        slots in slot order (no sort: SortCarList 8011d8c4 returns 1) */
@@ -15763,7 +15932,7 @@ static void fe_quick_race_data(Shop *fe, const char *carname, char (*carlist)[64
     int nt = garage_list(tcar, tslot, GARAGE_NSLOT);
     for (int k = 0; k < nt; k++) {
         const ShopCar *st = NULL;
-        for (int i = 0; i < g_fe_nstock; i++) if (!strcmp(g_fe_stock[i].folder, tcar[k])) st = &g_fe_stock[i];
+        for (int i = 0; i < g_fe_nstock; i++) if (!strcmp(g_fe_stock[i].folder, tcar[k]) && !g_fe_stock[i].variant[0]) st = &g_fe_stock[i];
         if (!st) continue;   /* not a car of this disc */
         ShopCar *c = &g_fe_cars[g_fe_ncars++];
         *c = *st; c->mine = 1; c->slot = tslot[k];
@@ -18348,6 +18517,7 @@ int main(int argc, char **argv) {
     audio_load_traffic_clip(dataroot);  LOAD_PUMP();
     options_load();
     profile_init();
+    profile_set_side_hooks(livery_store_save_dir, livery_store_load_dir);   /* add-on liveries beside the profile */
     trophy_init();                       /* LiveArea Settings: trophies.txt switches them on */
     full_detail();                       /* LiveArea Settings: fulldetail.txt; sets the particle rate */
     g_manual = g_opt.p[0].manual;
@@ -22703,6 +22873,14 @@ int main(int argc, char **argv) {
                         g_career_prev_car = g_main_prev_car;
                 }
                 if ((sa.kind == SHOP_ACT_QR_CAR || sa.kind == SHOP_ACT_CUSTOMIZE || sa.kind == SHOP_ACT_QR_GO) &&
+                    sa.slot != -2) {   /* L4b: the variant picked (a stock add-on car with a preset livery) */
+                    int same = !strcmp(g_qr_livery, sa.livery) && !strcmp(g_qr_livery_car, sa.car);
+                    snprintf(g_qr_livery, sizeof g_qr_livery, "%s", sa.slot < 0 ? sa.livery : "");
+                    snprintf(g_qr_livery_car, sizeof g_qr_livery_car, "%s", sa.car);
+                    if (!same && sa.slot < 0 && g_gslot < 0 && selcar >= 0 && selcar < ncars && !strcmp(carlist[selcar], sa.car))
+                        qr_livery_restore(sa.car);   /* the same model in view: only its livery changes */
+                }
+                if ((sa.kind == SHOP_ACT_QR_CAR || sa.kind == SHOP_ACT_CUSTOMIZE || sa.kind == SHOP_ACT_QR_GO) &&
                     sa.slot != -2 && sa.slot != g_gslot) {
                     /* F2.4: another of the garage's cars -- a tuned slot or the stock car; the
                        same model as the one in view loads again (LoadRideInfo: a new ride) */
@@ -23835,6 +24013,14 @@ int main(int argc, char **argv) {
                 memcpy(carcfg.junk,next.junk,sizeof carcfg.junk);   /* junkman parts: physics only */
                 memcpy(carcfg.vinyl,next.vinyl,sizeof carcfg.vinyl);   /* vinyls: the skin, no geometry */
                 memcpy(carcfg.vinyl_col,next.vinyl_col,sizeof carcfg.vinyl_col);
+                if (LIVERY_CFG_ID(&next) != g_livsel.id || strcmp(g_livsel.car, carname)) {
+                    /* an add-on car's livery (L4): the skin, and its decals go in with the model --
+                       a changed decal set loads the car again (the config left unequal) */
+                    uint32_t od[N2_DECAL_LOCS][N2_DECAL_SLOTS]; memcpy(od, n2_livery_decal, sizeof od);
+                    livery_select(carname, &next);
+                    livery_decals_for(carname);
+                    if (memcmp(od, n2_livery_decal, sizeof od)) LIVERY_CFG_ID(&carcfg) = ~LIVERY_CFG_ID(&next);
+                }
                 carcfg.tint=next.tint;   /* window tint: the glass's material */
                 carcfg.bulb=next.bulb;   /* headlight bulb: a colour */
                 carcfg.carbon=next.carbon;   /* carbon hood / kit / trunk: a texture swap */

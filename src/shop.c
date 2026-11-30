@@ -17,6 +17,8 @@
 #include "beyond.h"
 #include "xpcity.h"
 #include "addcar.h"
+#include "livery.h"
+#include "livery_store.h"
 #include "carconv.h"
 #include "movie.h"
 #include "mplay.h"
@@ -599,7 +601,7 @@ typedef struct { uint32_t hash; GLuint tex; int hide, geom; float x, y, w, h, al
 
 #define QR_NTYPE 11
 #define QR_MAX_TRACKS 64
-#define QR_MAX_CARS 160   /* the stock cars + 20 tuned slots (F2.4) + World Expansion: Cars */
+#define QR_MAX_CARS 320   /* the stock cars + 20 tuned slots (F2.4) + World Expansion: Cars + their preset liveries (L4b) */
 
 typedef struct {               /* one horizontal icon scroller */
     const ShopEntry *e; int n, sel;
@@ -700,7 +702,7 @@ struct Shop {
     float map_wait; int map_ev, map_want; GLuint map_tex; float map_alpha;
     ShopCar cars[QR_MAX_CARS]; int ncars;
     short qr_car_list[QR_MAX_CARS]; int qr_ncar, qr_car_sel, qr_filter;
-    char qr_car_cur[32];       /* the car select's car: "<folder>", "<folder>#<slot>" a tuned one (F2.4) */
+    char qr_car_cur[80];       /* the car select's car: "<folder>", "<folder>#<slot>" a tuned one (F2.4), "<folder>@<preset>" a livery variant (L4b) */
     int qr_del;                /* F2.4: a tuned slot + 1 deleted, for shop_poll */
     int qr_car_pending; float qr_car_debounce;
     int qr_go;
@@ -745,6 +747,24 @@ struct Shop {
        (+0x158), its strip; the slot being decorated, the layout asked for */
     Scroller dloc; int dlev, dstack[4], dsel[4], ndst;
     int dslot, dlay_loc, dlay_want, dlay_next;
+    /* L4: an MW / Carbon add-on car's own livery (livery.h) in the Vinyls and Decals screens:
+       its game (0 = a UG2 car: the UG2 screens), the installed (gfx_base), setup (fitted) and
+       shown (preview) specs -- the configs carry each as LIVERY_CFG_ID --, its menu content */
+#define LIV_MAX_ITEMS 512
+#define LIV_MAX_COLS 256
+#define LIV_MAX_PRE 16
+#define LIV_MAX_VCAT 30
+#define LIV_MAX_LIT 64
+#define LIV_PRESETS (-1)
+    int liv_game, liv_page, liv_npage, liv_zones, liv_digits[LIVERY_DECAL_ZONES], liv_decal_price;
+    char liv_car[32];
+    LiverySpec liv_base, liv_fit, liv_prev;
+    uint32_t liv_prev_id, liv_pre_id[LIV_MAX_PRE];
+    LiveryItem *liv_items, *liv_cols, *liv_paints; int liv_nitems, liv_ncols, liv_npaints;
+    LiveryPreset *liv_pre; int liv_npre;
+    LiveryGroup liv_groups[32]; int liv_ngroups;
+    ShopEntry liv_lay_e[LIVERY_CB_LAYERS], liv_vcat_e[LIV_MAX_VCAT], liv_dloc_e[LIVERY_DECAL_SLOTS], liv_vcol_e[4];
+    char liv_lit[LIV_MAX_LIT][40]; uint32_t liv_lit_h[LIV_MAX_LIT]; int liv_nlit;   /* labels not in UG2's strings */
     /* performance shop: a category's packages */
     Scroller perfpkg; FengAnim *perf_anim;
     /* Carbon Fiber: its strip (0x545d30), whether a parts list is the
@@ -843,6 +863,25 @@ struct Shop {
     uint32_t lot_new;
     struct { int type, n, idx, first, last, kind; } lot_hdr;
 };
+
+/* L4 add-on car liveries (defined after the decal screens) */
+static void liv_init(Shop *s);
+static void liv_sync(Shop *s);
+static void liv_paint_build(Shop *s);
+static void liv_vlayer_enter(Shop *s);
+static void liv_vcat_enter(Shop *s);
+static void liv_vinyl_input(Shop *s, int key);
+static void liv_vinyl_install(Shop *s);
+static void liv_vinyl_remove(Shop *s);
+static void liv_dloc_level(Shop *s, int id, int sel);
+static void liv_decal_input(Shop *s, int key);
+static void liv_decal_set(Shop *s, int slot, uint32_t name);
+static void liv_decal_clear(Shop *s, int loc);
+static void liv_revert(Shop *s, int vinyl, int decal);
+static int liv_walk(const Shop *s, const LiverySpec *b, const LiverySpec *a);
+static uint32_t *liv_col_ref(const Shop *s, LiverySpec *p, int l, int c);
+static uint32_t liv_layer_used(const Shop *s, const LiverySpec *p, int l);
+static int liv_part_changed(const Shop *s, const ShopPart *q);
 
 static void make_program(Shop *s);
 static void credits_free(Shop *s);
@@ -968,6 +1007,7 @@ static void load_strings(Shop *s) {
 }
 
 static const char *str_get(const Shop *s, uint32_t h) {
+    for (int i = 0; i < s->liv_nlit; i++) if (s->liv_lit_h[i] == h) return s->liv_lit[i];   /* L4 */
     for (int i = 0; i < s->nstr; i++) if (s->str_hash[i] == h) return s->str_txt[i];
     const char *p = options_port_str(h);
     return p ? p : "";
@@ -3016,6 +3056,7 @@ void shop_close(Shop **sp) {
     for (int i = 0; i < PK_COUNT; i++) { feng_free_package(s->pk[i]); free(s->pk[i]); }
     if (s->map_tex) glDeleteTextures(1, &s->map_tex);
     free(s->qr_anim); free(s->alt_anim); free(s->brand_anim);   /* ~116 KB each: leaked per visit before 11-18 */
+    free(s->liv_items); free(s->liv_cols); free(s->liv_paints); free(s->liv_pre);
     free(s->tex); free(s->lang); free(s->str_hash); free((void *)s->str_txt); free(s->db);
     free(s);
     *sp = NULL;
@@ -3025,6 +3066,7 @@ void shop_set_car(Shop *s, const char *car, const N2CarConfig *fitted,
                   const N2PartMenu menus[N2_PART_COUNT]) {
     if (!s) return;
     if (car) snprintf(s->car, sizeof s->car, "%s", car);
+    if (strcmp(s->car, s->liv_car)) s->liv_game = 0;   /* L4: another car: liv_init again on Graphics */
     {   /* SUVs get the game's other brand list */
         int suv = !strcmp(s->car, "ESCALADE") || !strcmp(s->car, "HUMMER") || !strcmp(s->car, "NAVIGATOR");
         s->rb = suv ? k_rims_suv : k_rims_tuner;
@@ -3131,7 +3173,7 @@ void shop_preview_result(Shop *s, const N2CarConfig *shown) {
 
 /* ------------------------------------------------------------------ input */
 
-static void request_preview(Shop *s) { s->pending = 1; s->debounce = 0.35f; }
+static void request_preview(Shop *s) { liv_sync(s); s->pending = 1; s->debounce = 0.35f; }
 
 static void parts_cursor(Shop *s, int step) {
     if (s->nparts <= 0) return;
@@ -3305,8 +3347,10 @@ static void car_shop_open(Shop *s, int cat) {
     if (s->screen == SC_GRAPHICS) {
         /* Setup__23ChoosePaintShopCategory 801765e0: career "Purchase Setup" */
         scroller_set(&s->cat, s->career ? k_graphics_shop_career : k_graphics_shop, NELEM(k_graphics_shop));
+        liv_init(s);   /* L4: an MW / Carbon add-on car: its own game's vinyls and decals */
         s->gfx_base = s->fitted;
-        if (addcar_index(s->car) >= 0) s->cat.locked[1] = s->cat.locked[2] = 1;   /* F4: no vinyls / decals on add-on cars */
+        if (addcar_index(s->car) >= 0 && !s->liv_game) s->cat.locked[1] = s->cat.locked[2] = 1;   /* F4: no livery files */
+        if (s->liv_game && !s->liv_zones) s->cat.locked[2] = 1;   /* no decal zones (Carbon: decals are vinyl layers) */
     }
     if (s->screen == SC_SPECIALTIES) {
         scroller_set(&s->cat, k_special_shop, NELEM(k_special_shop));
@@ -4297,6 +4341,8 @@ static uint32_t vinyl_default_col(int c) {
 }
 /* what the paint screen's category holds in a configuration */
 static uint32_t *paint_ref(const Shop *s, N2CarConfig *c) {
+    if (s->liv_game && s->vmode >= 0)   /* L4: an add-on car's vinyl colour, in its own livery */
+        return liv_col_ref(s, c == &s->preview ? (LiverySpec *)&s->liv_prev : (LiverySpec *)&s->liv_fit, s->vmode, s->paintcat.sel);
     return s->vmode >= 0 ? &c->vinyl_col[s->vmode][s->paintcat.sel] : &c->paint[s->paintcat.sel];
 }
 
@@ -4396,6 +4442,7 @@ static int paint_avail(const Shop *s, uint32_t brand, int lvl) {
 
 /* 0x548630: the swatches of the category's brand, in database order */
 static void paint_build(Shop *s) {
+    if (s->liv_game && s->vmode >= 0) { liv_paint_build(s); return; }   /* L4: the add-on car's game's swatches */
     const FengPackage *pk = s->pk[PK_PAINT];
     FengAnim *a = s->paint_anim;
     s->paint_n = 0; s->paint_sel = 0;
@@ -4443,6 +4490,7 @@ static void paint_strip_update(Shop *s) {
     FengAnim *a = s->paint_anim;
     if (!pk || !a) return;
     int slot = paint_slot(s), base = slot == 0x3f || slot == 0x45 || slot == 0x4b || slot == 0x4c, o;
+    if (s->liv_game && s->vmode >= 0) base = s->liv_npage > 1;   /* L4: the L / R tokens turn the swatch pages */
     if ((o = feng_find(pk, 0x9de5ba07u)) >= 0) feng_anim_hide(a, o, !base);
     if ((o = feng_find(pk, 0x7a1ff30du)) >= 0) feng_anim_hide(a, o, !base);
     /* Customize, not the career: no cost (0x545460); the career shows the
@@ -4528,6 +4576,7 @@ static void paint_swatches_close(Shop *s, int back) {
         if (*paint_ref(s, &s->preview) != want) { *paint_ref(s, &s->preview) = want; request_preview(s); }
     }
     s->paint_brand = paint_cat_brand(paint_slot(s));
+    s->liv_page = -1;   /* L4: the next open starts on the colour's page */
 }
 
 /* 0x522240 / 0x522340: the cursor through the grid */
@@ -4585,6 +4634,18 @@ static void paint_input(Shop *s, int key) {
         paint_preview(s);
     } else if (key == SHOP_KEY_LTRIG || key == SHOP_KEY_RTRIG) {
         /* 0x55d0d0: gloss / metallic / pearlescent */
+        if (s->liv_game && s->vmode >= 0) {   /* L4: an add-on car's game has more swatches than the grid: pages */
+            if (s->liv_npage < 2) return;
+            if (s->paint_n) feng_anim_set(s->paint_anim, s->paint_obj[s->paint_sel], feng_hash_upper("UnHighlight"), 1);
+            s->liv_page = (s->liv_page + (key == SHOP_KEY_LTRIG ? -1 : 1) + s->liv_npage) % s->liv_npage;
+            paint_build(s);
+            if (s->paint_n) {
+                feng_anim_set(s->paint_anim, s->paint_obj[s->paint_sel], feng_hash_upper("Highlight"), 1);
+                paint_preview(s);
+            }
+            audio_fe_play(key == SHOP_KEY_LTRIG ? FE_SND_LEFT : FE_SND_RIGHT); s->snd_done = 1;
+            return;
+        }
         if (!(slot == 0x3f || slot == 0x45 || slot == 0x4b || slot == 0x4c)) return;
         uint32_t b = s->paint_brand, nb = b;
         if (key == SHOP_KEY_LTRIG) nb = b == BR_GLOSS ? BR_PEARL : b == BR_METAL ? BR_GLOSS : BR_METAL;
@@ -4690,6 +4751,7 @@ static void vlay_build(Shop *s) {
 }
 
 static void vlayer_enter(Shop *s) {
+    if (s->liv_game) { liv_vlayer_enter(s); return; }
     s->vmode = -1;
     memset(&s->vlay, 0, sizeof s->vlay);
     vlay_build(s);
@@ -4697,6 +4759,7 @@ static void vlayer_enter(Shop *s) {
 }
 
 static void vcat_enter(Shop *s) {
+    if (s->liv_game) { liv_vcat_enter(s); return; }
     for (int i = 0; i < N_VCAT; i++) s->vcat_e[i] = k_vinyl_cat[i];
     scroller_set(&s->vcat, s->vcat_e, N_VCAT);
     int first = -1;
@@ -4787,6 +4850,7 @@ static void vinyl_colours_done(Shop *s) {
 }
 
 static void vinyl_install(Shop *s) {   /* 0x547570 */
+    if (s->liv_game) { liv_vinyl_install(s); return; }
     memcpy(s->fitted.vinyl, s->preview.vinyl, sizeof s->fitted.vinyl);
     memcpy(s->fitted.vinyl_col, s->preview.vinyl_col, sizeof s->fitted.vinyl_col);
     printf("shop: vinyl layer %d = %08x\n", s->vlayer + 1, (unsigned)s->fitted.vinyl[s->vlayer]);
@@ -4795,6 +4859,7 @@ static void vinyl_install(Shop *s) {   /* 0x547570 */
 }
 
 static void vinyl_remove(Shop *s, int all) {
+    if (s->liv_game) { liv_vinyl_remove(s); return; }
     for (int l = 0; l < VINYL_LAYERS; l++) {
         if (!all && l != s->vlayer) continue;
         s->fitted.vinyl[l] = 0; memset(s->fitted.vinyl_col[l], 0, sizeof s->fitted.vinyl_col[l]);
@@ -4817,6 +4882,7 @@ static void vlay_swap(Shop *s, int step) {
 }
 
 static void vinyl_input(Shop *s, int key) {
+    if (s->liv_game) { liv_vinyl_input(s, key); return; }
     switch (s->screen) {
     case SC_VLAYER:
         if (key == SHOP_KEY_LEFT) scroller_move(&s->vlay, -1);
@@ -5699,6 +5765,7 @@ static int decal_loc_used(const N2CarConfig *c, int loc) {
     return 0;
 }
 static void dloc_level(Shop *s, int id, int sel) {
+    if (s->liv_game) { liv_dloc_level(s, id, sel); return; }
     for (int l = 0; l < NELEM(k_decal_level); l++)
         if (k_decal_level[l].id == id) {
             scroller_set(&s->dloc, k_decal_level[l].e, k_decal_level[l].n);
@@ -5767,6 +5834,7 @@ static void decal_revert(Shop *s) {
     }
 }
 static void decal_set(Shop *s, int slot, uint32_t name) {
+    if (s->liv_game) { liv_decal_set(s, slot, name); return; }
     s->fitted.decal[decal_loc_of(slot)][decal_n_of(slot)] = name;
     s->preview = s->fitted; request_preview(s); s->debounce = 0.0f;
     printf("shop: decal %02x = %08x\n", slot, (unsigned)name);
@@ -5781,6 +5849,7 @@ static void decal_layout_take(Shop *s) {
     dloc_down(s, s->dlay_next);
 }
 static void decal_input(Shop *s, int key) {
+    if (s->liv_game) { liv_decal_input(s, key); return; }
     switch (s->screen) {
     case SC_DLOC: {
         const ShopEntry *e = s->dloc.n ? &s->dloc.e[s->dloc.sel] : NULL;
@@ -5817,6 +5886,530 @@ static void decal_input(Shop *s, int key) {
             if (s->part_sel == 0) {
                 if (!cur) dialog(s, PK_DLG_S, 1, 0x091bb4eau, DA_NONE, 0, 0);       /* already empty */
                 else dialog(s, PK_DLG_S, 2, 0x74e34714u, DA_DECAL_REMOVE, 0, 0);    /* remove this decal? */
+            } else if (want == cur) dialog(s, PK_DLG_S, 1, 0xda15d7e5u, DA_NONE, 0, 0);
+            else if (!setup_short(s, s->parts[s->part_sel].price))
+                dialog(s, PK_DLG_S, 2, s->career ? 0x44b7167fu : 0xf5ac2b2au, DA_DECAL_ADD, 0, 0);
+        } else if (key == SHOP_KEY_BACK) {
+            decal_revert(s);
+            s->screen = SC_DLOC;
+        }
+        break;
+    }
+}
+
+/* ---------------------------------------------------------------- add-on car liveries (L4) */
+
+/* An MW / Carbon add-on car's Vinyls and Decals (E:/re-tools/out/LIVERY_PLAN.md L4): UG2's
+   screens, flow and look -- the layer strip, the categories, the vinyl browser, UI_Paint for a
+   vinyl's colours, the decal locations and browser, Purchase Setup -- over the car's own game's
+   content through livery.h (groups, vinyls, names, prices, colour swatches, decal zones, its
+   presets as one more category). The shop edits LiverySpecs: liv_base what is installed,
+   liv_fit the setup, liv_prev what the car shows; each config carries its spec as a content id
+   (LIVERY_CFG_ID, livery_store.h), so the turntable, the garage line and the setup's change
+   check stay UG2's own. Carbon fills the same livery.h calls; what it needs beyond them is
+   marked TODO(Carbon). */
+
+static int liv_is_empty(const LiverySpec *p) {
+    if (p->paint || p->vinyl || p->precomp) return 0;
+    for (int l = 0; l < p->cb_n && l < LIVERY_CB_LAYERS; l++) if (p->cb[l].vinyl) return 0;
+    for (int z = 0; z < LIVERY_DECAL_ZONES; z++)
+        for (int j = 0; j < LIVERY_DECAL_SLOTS; j++) if (p->decal[z][j]) return 0;
+    return 1;
+}
+/* a spec's id (0 = nothing: the plain car); the store holds it from here */
+static uint32_t liv_id(const LiverySpec *p) { return liv_is_empty(p) ? 0 : livery_store_put(p, 0); }
+static void liv_clear(const Shop *s, LiverySpec *p) { memset(p, 0, sizeof *p); p->game = s->liv_game; }
+static int liv_nlayers(const Shop *s) { return s->liv_game == LIVERY_GAME_CARBON ? LIVERY_CB_LAYERS : 1; }
+static uint32_t liv_layer_used(const Shop *s, const LiverySpec *p, int l) {
+    if (s->liv_game != LIVERY_GAME_CARBON) return l == 0 ? p->vinyl : 0;
+    return l >= 0 && l < p->cb_n && l < LIVERY_CB_LAYERS ? p->cb[l].vinyl : 0;
+}
+static uint32_t *liv_col_ref(const Shop *s, LiverySpec *p, int l, int c) {
+    c &= 3;
+    if (s->liv_game != LIVERY_GAME_CARBON) return &p->colour[c];
+    return &p->cb[l < 0 ? 0 : l % LIVERY_CB_LAYERS].swatch[c];
+}
+/* layer l wears part (0 = empty): a new vinyl starts on its game's default colours */
+static void liv_set_vinyl(const Shop *s, LiverySpec *p, int l, uint32_t part) {
+    if (part == liv_layer_used(s, p, l)) return;
+    p->preset[0] = 0; p->precomp = 0;   /* a custom livery from here */
+    if (s->liv_game != LIVERY_GAME_CARBON) {
+        memset(p->colour, 0, sizeof p->colour);   /* 0: the game's colour for an empty slot */
+        p->vinyl = part;
+        return;
+    }
+    LiveryCbLayer *c = &p->cb[l];
+    memset(c, 0, sizeof *c);   /* TODO(Carbon): the transform and the S / V bytes the exe's vinyl
+                                  screen gives a new layer (LIVERY_RE_CB.md); 0 = identity, swatch 0
+                                  = the vinyl's own colours */
+    p->cb_mirror &= ~(1u << l);
+    c->vinyl = part;
+    if (part && l >= p->cb_n) p->cb_n = l + 1;
+    while (p->cb_n > 0 && !p->cb[p->cb_n - 1].vinyl) p->cb_n--;
+}
+static void liv_put_decal(const Shop *s, LiverySpec *p, int z, int j, uint32_t part) {
+    if (p->decal[z][j] == part) return;
+    p->decal[z][j] = part; p->preset[0] = 0;
+    /* the zone's model: the data's first (its SHAPE is the one every part of the zone has) */
+    if (part && !p->decal_zone[z]) p->decal_zone[z] = livery_part_by_name(s->liv_game, '0' + z, NULL);
+}
+static const LiveryItem *liv_item(const Shop *s, uint32_t part) {
+    for (int i = 0; part && i < s->liv_nitems; i++) if (s->liv_items[i].part == part) return &s->liv_items[i];
+    return NULL;
+}
+static int liv_price_of(const LiveryItem *it, int n, uint32_t part) {
+    for (int i = 0; part && i < n; i++) if (it[i].part == part) return it[i].price;
+    return 0;
+}
+/* what a setup costs over the installed livery, at the car's game's prices (LIVERY_RE_MW.md 4:
+   the vinyl by its level, the paint by its brand, each decal); vinyl colours are free, as UG2's
+   (DoesPaintPartHaveCost). TODO(Carbon): its own price rule per layer, if it differs */
+static int liv_walk(const Shop *s, const LiverySpec *b, const LiverySpec *a) {
+    int sum = 0;
+    if (a->paint && a->paint != b->paint) sum += liv_price_of(s->liv_paints, s->liv_npaints, a->paint);
+    for (int l = 0; l < liv_nlayers(s); l++) {
+        uint32_t v = liv_layer_used(s, a, l);
+        if (v && v != liv_layer_used(s, b, l)) sum += liv_price_of(s->liv_items, s->liv_nitems, v);
+    }
+    for (int z = 0; z < LIVERY_DECAL_ZONES; z++)
+        for (int j = 0; j < LIVERY_DECAL_SLOTS; j++)
+            if (a->decal[z][j] && a->decal[z][j] != b->decal[z][j]) sum += s->liv_decal_price;
+    return sum;
+}
+/* a label for the screens' text (FEng strings are by hash): a literal under its own hash */
+static uint32_t liv_lit(Shop *s, const char *text) {
+    uint32_t h = 0x811c9dc5u ^ 0x4c495654u;
+    for (const char *p = text; *p; p++) h = (h ^ (unsigned char)*p) * 16777619u;
+    for (int i = 0; i < s->liv_nlit; i++) if (s->liv_lit_h[i] == h) return h;
+    if (s->liv_nlit < LIV_MAX_LIT) {
+        snprintf(s->liv_lit[s->liv_nlit], sizeof s->liv_lit[0], "%s", text);
+        s->liv_lit_h[s->liv_nlit++] = h;
+    }
+    return h;
+}
+/* the UG2 vinyl category icon a group's label stands for (k_vinyl_cat) */
+static uint32_t liv_icon(const char *label) {
+    static const struct { const char *k; uint32_t tex; } m[] = {
+        { "FLAME", 0xf8148554u }, { "TRIBAL", 0x192d84dau }, { "STRIPE", 0xf7352706u },
+        { "RACE", 0x134c6830u }, { "RACING", 0x134c6830u }, { "FLAG", 0x694ec516u },
+        { "BODY", 0x694ca0cau }, { "UNIQUE", 0x1b3a8dd3u }, { "CONTEST", 0x1ba508fcu },
+        { "SPLASH", 0x16b5ce67u }, { "MODERN", 0x08a07001u }, { "LIGHTNING", 0xf2173020u },
+        { "WILD", 0x69580c2cu }, { "TEAR", 0x695654a8u }, { "HOOD", 0x694fec66u },
+        { "MANUFACTURER", 0xe22eb851u }, { "AFTERMARKET", 0xe22eb851u }, { "SPONSOR", 0x93ec1ce9u },
+    };
+    char u[40]; int n = 0;
+    for (; label[n] && n < 39; n++) u[n] = (char)toupper((unsigned char)label[n]);
+    u[n] = 0;
+    for (int i = 0; i < NELEM(m); i++) if (strstr(u, m[i].k)) return m[i].tex;
+    return 0x0960dcabu;   /* Top Layer */
+}
+static uint32_t liv_group_icon(const Shop *s, int g) {
+    for (int i = 0; i < s->liv_ngroups; i++) if (s->liv_groups[i].group == g) return liv_icon(s->liv_groups[i].label);
+    return 0x0960dcabu;
+}
+/* the car shows liv_prev over the setup */
+static void liv_show(Shop *s) {
+    N2CarConfig next = s->fitted;
+    LIVERY_CFG_ID(&next) = liv_id(&s->liv_prev);
+    s->liv_prev_id = LIVERY_CFG_ID(&next);
+    if (memcmp(&next, &s->preview, sizeof next)) { s->preview = next; request_preview(s); }
+}
+/* the setup's id after liv_fit changed */
+static void liv_fit_sync(Shop *s) { LIVERY_CFG_ID(&s->fitted) = liv_id(&s->liv_fit); }
+/* request_preview: the preview config and liv_prev agree. A config copied in (the setup, the
+   installed one) brings its spec; an edit of liv_prev (a colour) gets its id */
+static void liv_sync(Shop *s) {
+    if (!s->liv_game || strcmp(s->liv_car, s->car)) return;
+    uint32_t pid = LIVERY_CFG_ID(&s->preview);
+    if (pid == s->liv_prev_id) LIVERY_CFG_ID(&s->preview) = liv_id(&s->liv_prev);
+    else if (pid == LIVERY_CFG_ID(&s->fitted)) s->liv_prev = s->liv_fit;
+    else if (pid == LIVERY_CFG_ID(&s->gfx_base)) s->liv_prev = s->liv_base;
+    else if (!pid || !livery_store_get(pid, &s->liv_prev)) { liv_clear(s, &s->liv_prev); LIVERY_CFG_ID(&s->preview) = 0; }
+    s->liv_prev_id = LIVERY_CFG_ID(&s->preview);
+}
+
+/* Graphics Shop entry: the car's game, its menu content (once per car), the installed livery */
+static void liv_init(Shop *s) {
+    int g = addcar_index(s->car) >= 0 ? livery_game(s->car) : 0;
+    s->liv_game = g && livery_available(s->car) ? g : 0;
+    if (!s->liv_game) return;
+    if (strcmp(s->liv_car, s->car)) {
+        snprintf(s->liv_car, sizeof s->liv_car, "%s", s->car);
+        if (!s->liv_items) s->liv_items = (LiveryItem *)malloc(sizeof *s->liv_items * LIV_MAX_ITEMS);
+        if (!s->liv_cols) s->liv_cols = (LiveryItem *)malloc(sizeof *s->liv_cols * LIV_MAX_COLS);
+        if (!s->liv_paints) s->liv_paints = (LiveryItem *)malloc(sizeof *s->liv_paints * LIV_MAX_COLS);
+        if (!s->liv_pre) s->liv_pre = (LiveryPreset *)malloc(sizeof *s->liv_pre * LIV_MAX_PRE);
+        s->liv_nitems = s->liv_items ? livery_vinyls(s->car, s->liv_items, LIV_MAX_ITEMS) : 0;
+        s->liv_ncols = s->liv_cols ? livery_colour_list(g, 'c', s->liv_cols, LIV_MAX_COLS) : 0;
+        s->liv_npaints = s->liv_paints ? livery_colour_list(g, 'p', s->liv_paints, LIV_MAX_COLS) : 0;
+        s->liv_npre = s->liv_pre ? livery_presets_unique(s->car, s->liv_pre, LIV_MAX_PRE) : 0;
+        for (int i = 0; i < s->liv_npre; i++) s->liv_pre[i].spec.game = g;
+        s->liv_ngroups = livery_vinyl_groups(g, s->liv_groups, NELEM(s->liv_groups));
+        s->liv_zones = 0; s->liv_decal_price = 0;
+        for (int z = 0; z < LIVERY_DECAL_ZONES; z++) {
+            LiveryItem d;
+            s->liv_digits[z] = 0;
+            if (livery_decal_list(g, z, 0, &d, 1) > 0) { s->liv_zones |= 1 << z; s->liv_decal_price = d.price; }
+            for (int k = 1; k <= 2 && (s->liv_zones >> z & 1); k++)
+                if (livery_decal_list(g, z, k, &d, 1) > 0) s->liv_digits[z] |= k;
+        }
+        printf("shop: %s livery menus: %d vinyls in %d groups, %d colours, %d paints, %d presets, decal zones %02x\n",
+               s->car, s->liv_nitems, s->liv_ngroups, s->liv_ncols, s->liv_npaints, s->liv_npre, (unsigned)s->liv_zones);
+    }
+    s->liv_npage = (s->liv_ncols + 59) / 60;
+    s->liv_page = -1;
+    uint32_t id = LIVERY_CFG_ID(&s->fitted);
+    if (!id || !livery_store_get(id, &s->liv_fit) || s->liv_fit.game != g) {
+        if (id) printf("shop: %s livery %08x not in the side record: plain paint\n", s->car, (unsigned)id);
+        liv_clear(s, &s->liv_fit);
+    }
+    liv_fit_sync(s);
+    s->liv_base = s->liv_prev = s->liv_fit;
+    LIVERY_CFG_ID(&s->preview) = s->liv_prev_id = LIVERY_CFG_ID(&s->fitted);
+}
+
+static void liv_revert(Shop *s, int vinyl, int decal) {
+    LiverySpec *a = &s->liv_fit; const LiverySpec *b = &s->liv_base;
+    if (vinyl) {
+        a->paint = b->paint; a->base_rgba = b->base_rgba; a->vinyl = b->vinyl;
+        memcpy(a->colour, b->colour, sizeof a->colour);
+        memcpy(a->preset, b->preset, sizeof a->preset);
+        a->precomp = b->precomp; a->cb_mirror = b->cb_mirror; a->cb_n = b->cb_n;
+        memcpy(a->cb, b->cb, sizeof a->cb);
+    }
+    if (decal) { memcpy(a->decal_zone, b->decal_zone, sizeof a->decal_zone); memcpy(a->decal, b->decal, sizeof a->decal); }
+    liv_fit_sync(s);
+}
+
+/* ---- vinyls: the layers (MW 1, Carbon 20), the categories + Presets, the browser ---- */
+static uint32_t liv_layer_label(Shop *s, int l) {   /* past UG2's four: its "Layer 4" with the number */
+    char b[40]; const char *one = str_get(s, 0x27b8f0ddu); int k = (int)strlen(one);
+    while (k > 0 && isdigit((unsigned char)one[k - 1])) k--;
+    snprintf(b, sizeof b, "%.*s%d", k, one, l + 1);
+    return liv_lit(s, b);
+}
+static void liv_vlay_build(Shop *s) {
+    int n = liv_nlayers(s);
+    for (int l = 0; l < n; l++) {
+        ShopEntry *e = &s->liv_lay_e[l];
+        e->str = l < VINYL_LAYERS ? 0x27b8f0ddu + (uint32_t)l : liv_layer_label(s, l);
+        e->tex = l < VINYL_LAYERS ? e->str : 0x27b8f0ddu + VINYL_LAYERS - 1;   /* TODO(Carbon): icons past layer 4 */
+        e->group = 0x40 + (l & 3);
+        const LiveryItem *it = liv_item(s, liv_layer_used(s, &s->liv_fit, l));
+        if (it) e->tex = liv_group_icon(s, it->group);
+    }
+    int sel = s->vlay.sel;
+    float sc = s->vlay.scroll;
+    scroller_set(&s->vlay, s->liv_lay_e, n);
+    s->vlay.sel = sel < n ? sel : 0; s->vlay.scroll = sel < n ? sc : 0.0f;
+}
+static void liv_vlayer_enter(Shop *s) {
+    s->vmode = -1;
+    memset(&s->vlay, 0, sizeof s->vlay);
+    liv_vlay_build(s);
+    s->screen = SC_VLAYER;
+}
+static int liv_vpre(const Shop *s) { return s->vcat.n && s->vcat.e == s->liv_vcat_e && s->vcat.e[s->vcat.sel].group == LIV_PRESETS; }
+static void liv_vcat_enter(Shop *s) {
+    int n = 0;
+    for (int i = 0; i < s->liv_ngroups && n < LIV_MAX_VCAT - 1; i++) {
+        int has = 0;
+        for (int k = 0; k < s->liv_nitems && !has; k++) has = s->liv_items[k].group == s->liv_groups[i].group;
+        if (!has) continue;   /* (AddVinylCategory: a category with nothing to show is not offered) */
+        ShopEntry *e = &s->liv_vcat_e[n++];
+        e->str = liv_lit(s, s->liv_groups[i].label); e->tex = liv_icon(s->liv_groups[i].label);
+        e->group = s->liv_groups[i].group;
+    }
+    int pre = -1;
+    if (s->liv_npre) {   /* the car's own presets (its game's PresetCar rides) */
+        ShopEntry *e = &s->liv_vcat_e[pre = n++];
+        e->str = liv_lit(s, "Presets"); e->tex = 0x0dd7673au; e->group = LIV_PRESETS;   /* the Art Factory icon */
+    }
+    scroller_set(&s->vcat, s->liv_vcat_e, n);
+    const LiveryItem *it = liv_item(s, liv_layer_used(s, &s->liv_fit, s->vlayer));
+    if (s->liv_fit.preset[0] && pre >= 0) s->vcat.sel = pre;
+    for (int i = 0; it && !s->liv_fit.preset[0] && i < n; i++) if (s->liv_vcat_e[i].group == it->group) s->vcat.sel = i;
+    s->vcat.scroll = (float)s->vcat.sel;
+    s->screen = SC_VCAT;
+}
+static void liv_vlist_build(Shop *s) {
+    s->nparts = 0; s->part_sel = 0; s->part_group = -1;
+    if (!s->vcat.n) return;
+    int g = s->vcat.e[s->vcat.sel].group;
+    if (g == LIV_PRESETS) {
+        LiverySpec none; liv_clear(s, &none);
+        for (int i = 0; i < s->liv_npre && s->nparts < SHOP_MAX_PARTS; i++) {
+            ShopPart *q = &s->parts[s->nparts];
+            memset(q, 0, sizeof *q);
+            livery_preset_label(&s->liv_pre[i], q->name, sizeof q->name);
+            q->value = i; q->available = 1;
+            q->hash = s->liv_pre_id[i] = liv_id(&s->liv_pre[i].spec);
+            q->price = liv_walk(s, &none, &s->liv_pre[i].spec);   /* its parts, each at its price */
+            if (q->hash && q->hash == LIVERY_CFG_ID(&s->fitted)) s->part_sel = s->nparts;
+            s->nparts++;
+        }
+    } else {
+        uint32_t cur = liv_layer_used(s, &s->liv_fit, s->vlayer);
+        for (int k = 0; k < s->liv_nitems && s->nparts < SHOP_MAX_PARTS; k++) {
+            const LiveryItem *it = &s->liv_items[k];
+            if (it->group != g) continue;
+            ShopPart *q = &s->parts[s->nparts];
+            memset(q, 0, sizeof *q);
+            snprintf(q->name, sizeof q->name, "%s", it->name);
+            q->value = k; q->hash = it->part; q->available = 1;
+            q->level = it->level; q->price = it->price;
+            if (it->part == cur) s->part_sel = s->nparts;
+            s->nparts++;
+        }
+    }
+    s->part_scroll = (float)s->part_sel;
+    printf("shop: %s livery list %d: %d\n", s->car, g, s->nparts);
+}
+static void liv_vlist_preview(Shop *s) {
+    if (!s->nparts) return;
+    const ShopPart *q = &s->parts[s->part_sel];
+    if (liv_vpre(s)) s->liv_prev = s->liv_pre[q->value].spec;
+    else { s->liv_prev = s->liv_fit; liv_set_vinyl(s, &s->liv_prev, s->vlayer, q->hash); }
+    liv_show(s);
+}
+static int liv_part_changed(const Shop *s, const ShopPart *q) {
+    return liv_vpre(s) ? q->hash != LIVERY_CFG_ID(&s->fitted) : q->hash != liv_layer_used(s, &s->liv_fit, s->vlayer);
+}
+/* the colour pickers a vinyl shows: MW NUMREMAPCOLOURS, Carbon its labelled colour slots */
+static int liv_pickers(const Shop *s, const ShopPart *q, LiverySlot *sl) {
+    int n = 0;
+    if (s->liv_game == LIVERY_GAME_CARBON) n = livery_vinyl_slots(s->liv_game, q->hash, sl, 4);
+    else n = s->liv_items[q->value].pickers;
+    return n < 0 ? 0 : n > 4 ? 4 : n;
+}
+static void liv_colours_enter(Shop *s, const ShopPart *q) {
+    LiverySlot sl[4]; memset(sl, 0, sizeof sl);
+    int n = liv_pickers(s, q, sl);
+    for (int c = 0; c < n; c++) {
+        char pi[24]; snprintf(pi, sizeof pi, "PAINT_ICON_%d", c + 1);
+        s->liv_vcol_e[c].str = sl[c].label[0] ? liv_lit(s, sl[c].label) : STR_VCOL_TITLE;
+        s->liv_vcol_e[c].tex = feng_tex_key(pi);
+        s->liv_vcol_e[c].group = 0x4d + c;
+    }
+    s->liv_page = -1;
+    /* TODO(Carbon): its colour slots' S / V bytes (cb[l].sat / val) and the layer's transform
+       (xf: move, rotate, shear, scale, mirror) have no UG2 screen; they keep the vinyl's */
+    paint_enter_with(s, s->liv_vcol_e, n, s->vlayer);
+}
+/* UI_Paint's grid holds 60 swatches (PAINT_SWATCH_1..60): the game's list in pages of 60 */
+static void liv_paint_build(Shop *s) {
+    const FengPackage *pk = s->pk[PK_PAINT];
+    FengAnim *a = s->paint_anim;
+    uint32_t inst = *paint_ref(s, &s->preview);
+    if (s->liv_page < 0 || s->liv_page >= s->liv_npage) {
+        s->liv_page = 0;
+        for (int k = 0; k < s->liv_ncols; k++) if (s->liv_cols[k].part == inst) s->liv_page = k / 60;
+    }
+    s->paint_n = 0; s->paint_sel = 0;
+    for (int k = s->liv_page * 60; k < s->liv_ncols && s->paint_n < 60; k++) {
+        int o = pk ? paint_swatch_obj(s, s->paint_n + 1) : -1;
+        if (o < 0) break;
+        const LiveryItem *c = &s->liv_cols[k];
+        if (c->part == inst) s->paint_sel = s->paint_n;
+        if (a) {
+            feng_anim_hide(a, o, 0);
+            feng_anim_color(a, o, 0xff000000u | (uint32_t)c->rgba[0] << 16 | (uint32_t)c->rgba[1] << 8 | c->rgba[2]);
+        }
+        s->paint_hash[s->paint_n] = c->part; s->paint_obj[s->paint_n] = o;
+        s->paint_n++;
+    }
+    for (int n = s->paint_n + 1; a && n <= 60; n++) {
+        int o = paint_swatch_obj(s, n);
+        if (o >= 0) feng_anim_hide(a, o, 1);
+    }
+    int lk = pk ? feng_find(pk, O_PAINT_LOCK) : -1;
+    if (a && lk >= 0) feng_anim_set(a, lk, feng_hash_upper(s->paint_n ? "HIDE" : "SHOW"), 1);
+    if (s->paint_n) paint_cursor(s);
+}
+static void liv_vinyl_install(Shop *s) {
+    s->liv_fit = s->liv_prev;
+    liv_fit_sync(s);
+    printf("shop: %s livery layer %d = %s%s\n", s->car, s->vlayer + 1,
+           livery_part_name(s->liv_game, liv_layer_used(s, &s->liv_fit, s->vlayer)),
+           s->liv_fit.preset[0] ? " (preset)" : "");
+    liv_vlay_build(s);
+    s->screen = SC_VLAYER;
+}
+static void liv_vinyl_remove(Shop *s) {
+    int pre = s->liv_fit.preset[0] != 0;
+    liv_set_vinyl(s, &s->liv_fit, s->vlayer, 0);
+    if (pre) s->liv_fit.paint = 0;   /* a preset's own paint goes with its vinyl (its decals stay) */
+    liv_fit_sync(s);
+    s->preview = s->fitted; request_preview(s); s->debounce = 0.0f;
+    liv_vlay_build(s);
+}
+static void liv_vlay_swap(Shop *s, int step) {   /* 0x563290 (Carbon's stack) */
+    int a = s->vlay.sel, b = a + step, n = liv_nlayers(s);
+    if (n < 2 || b < 0 || b >= n || !liv_layer_used(s, &s->liv_fit, a)) return;
+    LiverySpec *p = &s->liv_fit;
+    LiveryCbLayer t = p->cb[a]; p->cb[a] = p->cb[b]; p->cb[b] = t;
+    uint32_t ma = p->cb_mirror >> a & 1, mb = p->cb_mirror >> b & 1;
+    p->cb_mirror = (p->cb_mirror & ~(1u << a | 1u << b)) | mb << a | ma << b;
+    if (b >= p->cb_n) p->cb_n = b + 1;
+    while (p->cb_n > 0 && !p->cb[p->cb_n - 1].vinyl) p->cb_n--;
+    p->preset[0] = 0; p->precomp = 0;
+    liv_fit_sync(s);
+    s->preview = s->fitted; request_preview(s); s->debounce = 0.0f;
+    s->vlay.sel = b; s->vlay.pulse = 0.0f;
+    liv_vlay_build(s);
+    audio_fe_play(step < 0 ? FE_SND_LEFT : FE_SND_RIGHT); s->snd_done = 1;
+}
+static void liv_vinyl_input(Shop *s, int key) {
+    switch (s->screen) {
+    case SC_VLAYER:
+        if (key == SHOP_KEY_LEFT) scroller_move(&s->vlay, -1);
+        else if (key == SHOP_KEY_RIGHT) scroller_move(&s->vlay, 1);
+        else if (key == SHOP_KEY_LTRIG || key == SHOP_KEY_RTRIG) liv_vlay_swap(s, key == SHOP_KEY_LTRIG ? -1 : 1);
+        else if (key == SHOP_KEY_OK) {   /* 0x563100: a layer with a vinyl asks change or remove */
+            s->vlayer = s->vlay.sel;
+            if (liv_layer_used(s, &s->liv_fit, s->vlayer)) {
+                dialog(s, DLG_AUTO, 2, 0x06d7902cu, DA_VINYL_CHANGE, 0x548b4385u, 0x7758f62du);
+                s->dlg_act2 = DA_VINYL_REMOVE;
+            } else vcat_enter(s);
+        } else if (key == SHOP_KEY_BACK) { s->vmode = -1; s->screen = SC_GRAPHICS; }
+        break;
+    case SC_VCAT:
+        if (key == SHOP_KEY_LEFT) scroller_move(&s->vcat, -1);
+        else if (key == SHOP_KEY_RIGHT) scroller_move(&s->vcat, 1);
+        else if (key == SHOP_KEY_OK && s->vcat.n) { liv_vlist_build(s); s->screen = SC_VLIST; liv_vlist_preview(s); }
+        else if (key == SHOP_KEY_BACK) s->screen = SC_VLAYER;
+        break;
+    case SC_VLIST:
+        if ((key == SHOP_KEY_UP || key == SHOP_KEY_DOWN) && s->nparts > 0) {
+            s->part_sel = (s->part_sel + (key == SHOP_KEY_UP ? -1 : 1) + s->nparts) % s->nparts;
+            liv_vlist_preview(s);
+        } else if (key == SHOP_KEY_LEFT || key == SHOP_KEY_RIGHT) {
+            scroller_move(&s->vcat, key == SHOP_KEY_LEFT ? -1 : 1);
+            liv_vlist_build(s);
+            liv_vlist_preview(s);
+        } else if (key == SHOP_KEY_OK && s->nparts > 0) {
+            const ShopPart *q = &s->parts[s->part_sel];
+            if (setup_short(s, q->price)) break;
+            LiverySlot sl[4];
+            if (!liv_vpre(s) && liv_pickers(s, q, sl)) { liv_colours_enter(s, q); break; }
+            if (!liv_part_changed(s, q)) { dialog(s, PK_DLG_S, 1, 0xda15d7e5u, DA_NONE, 0, 0); break; }
+            dialog(s, PK_DLG_M, 2, 0x31fbc167u, DA_VINYL_ADD, 0, 0);   /* "add this vinyl to your setup?" */
+        } else if (key == SHOP_KEY_BACK) {
+            vinyl_revert(s);
+            s->screen = SC_VCAT;
+        }
+        break;
+    }
+}
+
+/* ---- decals: the game's zones (MW: windshield, rear window, doors, quarters) as UG2's
+   locations (zone z = UG2 location z + 1, so UG2's slot ids and camera views hold), a door /
+   quarter's six slots and its number digits, the zone's decals ---- */
+static int liv_zone_used(const LiverySpec *p, int z) {
+    for (int j = 0; z >= 0 && z < LIVERY_DECAL_ZONES && j < LIVERY_DECAL_SLOTS; j++) if (p->decal[z][j]) return 1;
+    return 0;
+}
+static void liv_dloc_level(Shop *s, int id, int sel) {
+    int n = 0;
+    if (id == DL_ROOT) {
+        for (int z = 0; z < LIVERY_DECAL_ZONES && z < NELEM(k_decal_root); z++) {
+            if (!(s->liv_zones >> z & 1)) continue;
+            const char *lb = livery_decal_zone_label(s->liv_game, z);
+            ShopEntry *e = &s->liv_dloc_e[n++];
+            *e = k_decal_root[z];
+            if (lb && lb[0]) e->str = liv_lit(s, lb);
+        }
+    } else {
+        int z = decal_entry_loc(id) - 1;
+        const ShopEntry *ic = z & 1 ? k_decal_rdoor : k_decal_ldoor;
+        for (int j = 0; z >= 0 && j < LIVERY_DECAL_SLOTS; j++) {
+            int dg = j < 6 ? 0 : j - 5;   /* slots 6 / 7: DUMMY_NUMBER_LEFT / _RIGHT */
+            if (dg && !(s->liv_digits[z] & dg)) continue;
+            ShopEntry *e = &s->liv_dloc_e[n++];
+            e->group = 0x61 + (z + 1) * 8 + j;
+            e->str = j < 6 ? 0x89bb9ceau + (uint32_t)j : liv_lit(s, j == 6 ? "Number Left" : "Number Right");
+            e->tex = ic[j < 6 ? j : 5].tex;
+        }
+    }
+    scroller_set(&s->dloc, s->liv_dloc_e, n);
+    s->dloc.sel = sel < n ? sel : 0; s->dloc.scroll = (float)s->dloc.sel;
+    s->dlev = id;
+}
+static void liv_dpick_preview(Shop *s) {
+    if (!s->nparts) return;
+    s->liv_prev = s->liv_fit;
+    liv_put_decal(s, &s->liv_prev, decal_loc_of(s->dslot) - 1, decal_n_of(s->dslot), s->parts[s->part_sel].hash);
+    liv_show(s);
+}
+static void liv_dpick_enter(Shop *s, int slot) {
+    int z = decal_loc_of(slot) - 1, j = decal_n_of(slot);
+    if (z < 0 || z >= LIVERY_DECAL_ZONES) return;
+    s->dslot = slot;
+    s->nparts = 0; s->part_sel = 0; s->part_group = -1;
+    ShopPart *q = &s->parts[s->nparts++];
+    memset(q, 0, sizeof *q);
+    snprintf(q->name, sizeof q->name, "%s", str_get(s, 0x2b5abcf4u));   /* "No Decal" */
+    q->available = 1;
+    uint32_t cur = s->liv_fit.decal[z][j];
+    LiveryItem *d = (LiveryItem *)malloc(sizeof *d * SHOP_MAX_PARTS);
+    int n = d ? livery_decal_list(s->liv_game, z, j < 6 ? 0 : j - 5, d, SHOP_MAX_PARTS - 1) : 0;
+    for (int k = 0; k < n; k++) {
+        q = &s->parts[s->nparts];
+        memset(q, 0, sizeof *q);
+        snprintf(q->name, sizeof q->name, "%s", d[k].name);
+        q->hash = d[k].part; q->value = k; q->price = d[k].price; q->available = 1;
+        if (cur && d[k].part == cur) s->part_sel = s->nparts;
+        s->nparts++;
+    }
+    free(d);
+    s->part_scroll = (float)s->part_sel;
+    s->screen = SC_DPICK;
+    printf("shop: %s decal zone %d slot %d: %d decals\n", s->car, z, j, s->nparts - 1);
+    liv_dpick_preview(s);
+}
+static void liv_decal_set(Shop *s, int slot, uint32_t name) {
+    int z = decal_loc_of(slot) - 1, j = decal_n_of(slot);
+    if (z < 0 || z >= LIVERY_DECAL_ZONES) return;
+    liv_put_decal(s, &s->liv_fit, z, j, name);
+    liv_fit_sync(s);
+    s->preview = s->fitted; request_preview(s); s->debounce = 0.0f;
+    printf("shop: %s decal zone %d slot %d = %s\n", s->car, z, j, livery_part_name(s->liv_game, name));
+}
+static void liv_decal_clear(Shop *s, int loc) {
+    if (loc < 1 || loc > LIVERY_DECAL_ZONES) return;
+    memset(s->liv_fit.decal[loc - 1], 0, sizeof s->liv_fit.decal[loc - 1]);
+    s->liv_fit.preset[0] = 0;
+    liv_fit_sync(s);
+    s->preview = s->fitted; request_preview(s); s->debounce = 0.0f;
+}
+static void liv_decal_input(Shop *s, int key) {
+    switch (s->screen) {
+    case SC_DLOC: {
+        const ShopEntry *e = s->dloc.n ? &s->dloc.e[s->dloc.sel] : NULL;
+        if (key == SHOP_KEY_LEFT) scroller_move(&s->dloc, -1);
+        else if (key == SHOP_KEY_RIGHT) scroller_move(&s->dloc, 1);
+        else if (key == SHOP_KEY_OK && e) {
+            if (e->group < 0x10000) liv_dpick_enter(s, e->group);
+            else dloc_down(s, e->group);
+        } else if (key == SHOP_KEY_SQ && e && e->group >= 0x10000) {   /* "remove all decals in this layout?" */
+            int loc = decal_entry_loc(e->group);
+            if (loc >= 1 && liv_zone_used(&s->liv_fit, loc - 1)) {
+                s->dlay_loc = loc;
+                dialog(s, PK_DLG_S, 2, 0x30f7037fu, DA_DECAL_CLEAR, 0, 0);
+            }
+        } else if (key == SHOP_KEY_BACK) dloc_up(s);
+        break;
+    }
+    case SC_DPICK:
+        if ((key == SHOP_KEY_UP || key == SHOP_KEY_DOWN) && s->nparts > 0) {
+            s->part_sel = (s->part_sel + (key == SHOP_KEY_UP ? -1 : 1) + s->nparts) % s->nparts;
+            liv_dpick_preview(s);
+        } else if (key == SHOP_KEY_OK && s->nparts > 0) {
+            uint32_t cur = s->liv_fit.decal[decal_loc_of(s->dslot) - 1][decal_n_of(s->dslot)];
+            uint32_t want = s->parts[s->part_sel].hash;
+            if (s->part_sel == 0) {
+                if (!cur) dialog(s, PK_DLG_S, 1, 0x091bb4eau, DA_NONE, 0, 0);
+                else dialog(s, PK_DLG_S, 2, 0x74e34714u, DA_DECAL_REMOVE, 0, 0);
             } else if (want == cur) dialog(s, PK_DLG_S, 1, 0xda15d7e5u, DA_NONE, 0, 0);
             else if (!setup_short(s, s->parts[s->part_sel].price))
                 dialog(s, PK_DLG_S, 2, s->career ? 0x44b7167fu : 0xf5ac2b2au, DA_DECAL_ADD, 0, 0);
@@ -6771,7 +7364,7 @@ int shop_view(const Shop *s) {
           : s->paintcat.n ? s->paintcat.e[s->paintcat.sel].group : 0x3f;
         break;
     case SC_VLAYER: v = s->vlay.n ? view_vinyl(s->fitted.vinyl[s->vlay.sel]) : 0x40; break;
-    case SC_VCAT: v = 0x40 | (s->vcat.n ? (s->vcat.e[s->vcat.sel].group + 1) << 16 : 0); break;
+    case SC_VCAT: v = 0x40 | (s->vcat.n && !s->liv_game ? (s->vcat.e[s->vcat.sel].group + 1) << 16 : 0); break;
     case SC_VLIST: v = s->nparts ? view_vinyl(s->parts[s->part_sel].hash) : 0x40; break;
     case SC_DLOC: {
         const ShopEntry *e = s->dloc.n ? &s->dloc.e[s->dloc.sel] : NULL;
@@ -7579,13 +8172,17 @@ static void opt_leave(Shop *s) {
 
 /* F2.4: a car select entry's id ("<folder>" stock, "<folder>#<slot>" tuned) */
 static void qr_car_id(const ShopCar *c, char *out, size_t cap) {
-    if (c->slot >= 0) snprintf(out, cap, "%s#%d", c->folder, c->slot); else snprintf(out, cap, "%s", c->folder);
+    if (c->slot >= 0) snprintf(out, cap, "%s#%d", c->folder, c->slot);
+    else if (c->variant[0]) snprintf(out, cap, "%s@%s", c->folder, c->variant);   /* L4b: a preset livery variant */
+    else snprintf(out, cap, "%s", c->folder);
 }
 /* the action's car from an id: the folder, and the slot when the Quick Race car select sent it */
 static void qr_car_out(const Shop *s, ShopAction *a) {
-    const char *h = strchr(s->qr_car_cur, '#');
-    snprintf(a->car, sizeof a->car, "%.*s", h ? (int)(h - s->qr_car_cur) : (int)strlen(s->qr_car_cur), s->qr_car_cur);
+    const char *h = strchr(s->qr_car_cur, '#'), *v = strchr(s->qr_car_cur, '@');
+    const char *e = h ? h : v;
+    snprintf(a->car, sizeof a->car, "%.*s", e ? (int)(e - s->qr_car_cur) : (int)strlen(s->qr_car_cur), s->qr_car_cur);
     a->slot = s->screen != SC_QR_CAR ? -2 : h ? atoi(h + 1) : -1;
+    snprintf(a->livery, sizeof a->livery, "%s", v && !h && a->slot != -2 ? v + 1 : "");
 }
 /* the car select's list under the filter (0x4e22e0 / 0x4eed10, no sort) */
 static void qr_build_cars(Shop *s) {
@@ -7598,7 +8195,7 @@ static void qr_build_cars(Shop *s) {
            a stock car the profile's career has not unlocked is left out (a
            customized one, "My Cars", always passes) */
         if (s->cars[i].slot < 0 && !career_qr_car_unlocked(airace_type_of(s->cars[i].folder))) continue;
-        char id[48]; qr_car_id(&s->cars[i], id, sizeof id);
+        char id[80]; qr_car_id(&s->cars[i], id, sizeof id);
         if (!strcmp(id, s->qr_car_cur)) sel = n;
         s->qr_car_list[n++] = (short)i;
     }
@@ -7609,7 +8206,7 @@ void garage_tt_request(int what, int dir);   /* main.c: the garage turntable */
 static void qr_car_moved(Shop *s) {
     if (!s->qr_ncar) return;
     const ShopCar *c = &s->cars[s->qr_car_list[s->qr_car_sel]];
-    char id[48]; qr_car_id(c, id, sizeof id);
+    char id[80]; qr_car_id(c, id, sizeof id);
     if (strcmp(id, s->qr_car_cur)) {
         snprintf(s->qr_car_cur, sizeof s->qr_car_cur, "%s", id);
         s->qr_car_pending = 1; s->qr_car_debounce = 0.35f;
@@ -10193,6 +10790,7 @@ static void gfx_revert(Shop *s, int what) {
     if (what & GFX_DECAL) { memcpy(a->decal_layout, b->decal_layout, sizeof a->decal_layout); memcpy(a->decal, b->decal, sizeof a->decal); }
     for (int i = 0; i < N2_PAINT_COUNT; i++)
         if (((what & GFX_PAINT) && gfx_paint_cancels(i)) || (what & 8)) a->paint[i] = b->paint[i];
+    if (s->liv_game) liv_revert(s, what & GFX_VINYL, what & GFX_DECAL);   /* L4: the add-on car's livery parts */
     s->preview = *a; request_preview(s); s->debounce = 0.0f;
 }
 /* GetCarPartCost 801294f4 of a paint setup part: MapCarPartToUnlockable
@@ -10225,7 +10823,7 @@ static int gfx_setup_walk(const Shop *s, int buy) {
         if (buy) career_buy_part(setup_part_ent(s, sl, h, &lvl), own_key(sl, h), c); } while (0)
     for (int i = 0; i < N2_PAINT_COUNT; i++)
         if (a->paint[i] && a->paint[i] != b->paint[i]) SETUP_PART(k_paint_cat[i].group, a->paint[i]);
-    for (int l = 0; l < VINYL_LAYERS; l++)
+    for (int l = 0; l < (s->liv_game ? 0 : VINYL_LAYERS); l++)   /* (an add-on car's: its livery below) */
         if (a->vinyl[l] && a->vinyl[l] != b->vinyl[l]) SETUP_PART(0x40 + l, a->vinyl[l]);
     for (int loc = 0; loc < 7; loc++)
         for (int n = 0; n < 8; n++) {
@@ -10233,6 +10831,10 @@ static int gfx_setup_walk(const Shop *s, int buy) {
             if (d) SETUP_PART(0x61 + loc * 8 + n, d->hash);
         }
 #undef SETUP_PART
+    if (s->liv_game) {   /* L4: the add-on car's livery parts at its own game's prices (cash only, no inventory) */
+        c = liv_walk(s, &s->liv_base, &s->liv_fit); sum += c;
+        if (buy && c) career_buy_part(0, 0, c);
+    }
     return sum;
 }
 /* GetPaintSetupPrice 8016fa88 */
@@ -10244,6 +10846,10 @@ static void gfx_install(Shop *s) {
         printf("career shop: graphics setup bought for $%d, $%d left\n", c, g_career.cash);
     }
     s->gfx_base = s->fitted;
+    if (s->liv_game) {   /* L4: the livery kept in the side record (garage_livery.txt) */
+        s->liv_base = s->liv_fit;
+        if (LIVERY_CFG_ID(&s->fitted)) livery_store_put(&s->liv_fit, 1);
+    }
     printf("shop: graphics setup installed\n");
 }
 /* 0x562c50 0x911ab364 (not career): changes ask "install your new graphics
@@ -10454,6 +11060,7 @@ static void dlg_act(Shop *s, int act) {
     case DA_DECAL_ADD: decal_set(s, s->dslot, s->parts[s->part_sel].hash); s->screen = SC_DLOC; break;
     case DA_DECAL_REMOVE: decal_set(s, s->dslot, 0); s->screen = SC_DLOC; break;
     case DA_DECAL_CLEAR:
+        if (s->liv_game) { liv_decal_clear(s, s->dlay_loc); break; }
         memset(s->fitted.decal[s->dlay_loc], 0, sizeof s->fitted.decal[s->dlay_loc]);
         s->preview = s->fitted; request_preview(s); s->debounce = 0.0f;
         break;
@@ -12305,6 +12912,11 @@ void shop_draw(Shop *s, const RProg *rp, GpuMesh *quad, int width, int height) {
         /* RefreshHeader 800df4d0 mode 2: 0xa936c3a2 keeps its package text (Square =
            Customize, BeginCarCustomize entry 2) */
         t.xh = xh; t.xt = xt; t.nx = s->qr_cust ? 4 : 3;
+        if (c && c->variant[0]) {   /* L4b: a preset livery variant -- the title names the livery, nothing else changes */
+            static char vt[96];
+            snprintf(vt, sizeof vt, "%s (%s)", xt[0], c->vlabel);
+            xt[0] = vt;
+        }
         s->nov = 0;
         {   /* the PC's lone Accept token sits on the Customize prompt, unlabelled */
             ObjOv *h = &s->ov[s->nov++]; memset(h, 0, sizeof *h); h->hash = 0xab9f2841u; h->hide = 1;
@@ -12645,14 +13257,15 @@ void shop_draw(Shop *s, const RProg *rp, GpuMesh *quad, int width, int height) {
         t.title = str_get(s, STR_VLAYER_TITLE);
         t.option = str_get(s, s->vlay.e[s->vlay.sel].str);
         /* the arrows and the reorder hint with a vinyl to move (0x5535d0) */
-        int movable = s->fitted.vinyl[s->vlay.sel] && vinyl_unique_at(&s->fitted) < 0;
+        int movable = s->liv_game ? liv_layer_used(s, &s->liv_fit, s->vlay.sel) != 0 && s->vlay.n > 1 :
+                      s->fitted.vinyl[s->vlay.sel] && vinyl_unique_at(&s->fitted) < 0;
         static const uint32_t hide[] = { O_VL_ARROW_L, O_VL_ARROW_R, O_VL_LTRIG, O_VL_RTRIG, O_VL_REORDER };
         s->nov = 0;
         if (!s->career) {   /* Customize, not the career: no cost (0x545460) */
             ObjOv *ov = &s->ov[s->nov++]; memset(ov, 0, sizeof *ov); ov->hash = 0x9ff84a88u; ov->hide = 1;
         }
         for (int k = 0; k < NELEM(hide); k++) {
-            int on = k == 0 || k == 2 ? s->vlay.sel > 0 : k == 1 || k == 3 ? s->vlay.sel < VINYL_LAYERS - 1 : 1;
+            int on = k == 0 || k == 2 ? s->vlay.sel > 0 : k == 1 || k == 3 ? s->vlay.sel < s->vlay.n - 1 : 1;
             if (movable && on) continue;
             ObjOv *ov = &s->ov[s->nov++]; memset(ov, 0, sizeof *ov); ov->hash = hide[k]; ov->hide = 1;
         }
@@ -12686,7 +13299,8 @@ void shop_draw(Shop *s, const RProg *rp, GpuMesh *quad, int width, int height) {
             static char dprice[24];
             int dloc = decal_loc_of(s->dslot);
             const unsigned char *lr = decal_layout_rec(s, dloc, s->fitted.decal_layout[dloc] == 2);
-            if (lr) hud_num(dprice, (int)sizeof dprice, ent_price(s, slot_ent(0x34 + dloc), (lr[5] >> 5) & 7));
+            if (s->liv_game) hud_num(dprice, (int)sizeof dprice, q ? q->price : 0);   /* L4: its game's decal price */
+            else if (lr) hud_num(dprice, (int)sizeof dprice, ent_price(s, slot_ent(0x34 + dloc), (lr[5] >> 5) & 7));
             else snprintf(dprice, sizeof dprice, "0");
             ot.price = dprice;
             price_hide(s, !s->career || !q || !q->hash);
@@ -12705,7 +13319,7 @@ void shop_draw(Shop *s, const RProg *rp, GpuMesh *quad, int width, int height) {
         t.title = str_get(s, STR_GRAPHICS);
         t.option = str_get(s, s->vcat.e[s->vcat.sel].str);
         t.part = q ? q->name : "";
-        int changed = q && q->hash != s->fitted.vinyl[s->vlayer];
+        int changed = q && (s->liv_game ? liv_part_changed(s, q) : q->hash != s->fitted.vinyl[s->vlayer]);
         hud_num(price, (int)sizeof price, q ? q->price : 0);
         hud_num(total, (int)sizeof total, changed ? q->price : 0);
         t.price = price; t.total = total;

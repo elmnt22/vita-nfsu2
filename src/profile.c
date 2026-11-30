@@ -345,6 +345,11 @@ static int save_failed(void) {
     return 0;
 }
 static int xf_flush_unsaved(void);
+/* side records beside the profile (livery_store.c: add-on car liveries), set by main.c */
+static void (*g_side_save)(const char *dir), (*g_side_load)(const char *dir);
+void profile_set_side_hooks(void (*save)(const char *dir), void (*load)(const char *dir)) {
+    g_side_save = save; g_side_load = load;
+}
 int profile_save(void) {
     if (!g_named) return 0;
     int xok = 1;
@@ -369,6 +374,7 @@ int profile_save(void) {
     profile_path(g_name, path, sizeof path);
     int ok = write_file(path, f, total);
     free(f); free(pay);
+    if (ok && g_side_save) g_side_save(dir);
     if (ok && !xok) { ok = 0; printf("profile: the city career file was not written\n"); }   /* (CR9) not "saved" */
     printf("profile: %s %s (%ld bytes)\n", ok ? "saved" : "cannot save", g_name, total);
     if (ok) savenote_saved();   /* the corner note (port addition, savenote.c) */
@@ -546,6 +552,7 @@ int profile_load(const char *name) {
     if (ok) ok = apply(f + RMC_HDR, n - RMC_HDR);
     free(f);
     if (ok) profile_set_name(name);       /* 0x5344d0: named = 1 */
+    if (ok && g_side_load) { char dir[300]; snprintf(dir, sizeof dir, "%s/%s", PROFILE_DIR, name); g_side_load(dir); }
     printf("profile: %s %s\n", ok ? "loaded" : "cannot load", name);
     return ok;
 }

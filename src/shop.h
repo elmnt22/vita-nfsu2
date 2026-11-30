@@ -73,6 +73,8 @@ typedef struct {
     int  slot;                /* F2.4, QR_CAR / CUSTOMIZE / QR_GO / DELETE_CAR from the Quick Race car select:
                                  the car's tuned slot, -1 its stock car; -2 = not a garage pick (crib, lot) */
     uint32_t career_handle;   /* QR_CAR from the crib car select: the career slot shown (SetRideInfo of its ride), else 0 */
+    char livery[32];          /* QR_CAR / CUSTOMIZE / QR_GO from the Quick Race car select: the stock add-on car's
+                                 preset livery variant (L4b), "" none */
     ShopQuickRace qr;         /* SHOP_ACT_QR_GO */
     int career_nis;           /* SHOP_ACT_CAREER: the first-time intro scene plays */
     const unsigned char *event;   /* SHOP_ACT_CAREER_EVENT: the career event record */
@@ -92,6 +94,8 @@ typedef struct {
     float accel, top_speed, handling;   /* 0x5b53a0 / 0x5b6a20 / 0x5b5490, 0.03..1 */
     int  mine;                /* a garage-saved configuration exists ("My Cars") */
     int  slot;                /* F2.4: its tuned slot (TUNED_CAR_<slot>), -1 the stock car */
+    char variant[32];         /* L4b: an add-on car's preset livery (its PresetName; "" = the plain car) */
+    char vlabel[40];          /* ... as the car select shows it ("cover", "Blacklist #15") */
 } ShopCar;
 
 /* Loads (or builds) the cached screen data, the strings and the car part

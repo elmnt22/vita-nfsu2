@@ -39,6 +39,7 @@ int  profile_list(char names[][PROFILE_NAME_MAX + 1], int cap);
 int  profile_exists(const char *name);
 /* write the working set as the current (named) profile; 1 ok */
 int  profile_save(void);
+void profile_set_side_hooks(void (*save)(const char *dir), void (*load)(const char *dir));   /* files beside the profile (add-on liveries) */
 /* read a profile into the working files (options.bin, garage.txt,
    scores.bin) and g_opt, and name it; 1 ok */
 int  profile_load(const char *name);

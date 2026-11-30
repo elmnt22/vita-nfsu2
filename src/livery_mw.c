@@ -389,3 +389,49 @@ int livery_mw_build(const char *src, const LiverySpec *spec, unsigned char *rgba
            t1 - t0, livery_now() - t1);
     return 1;
 }
+
+/* ------------------------------------------------------------ shared car textures (decal art) */
+/* one texture of CARS/TEXTURES.BIN, base level (the slot's image leads its unpacked bytes):
+   comp 0x22 DXT1, 0x24 DXT3, 0x20 A8R8G8B8 (tpk.py TEXCOMP) */
+int livery_mw_shared_tex(uint32_t key, LiveryTex *out)
+{
+    memset(out, 0, sizeof *out);
+    Pack pk; long dec = 0;
+    unsigned char *raw = pack_open(MW_ROOT "/CARS/TEXTURES.BIN", &pk) ? slot_read(&pk, key, &dec) : NULL;
+    pack_close(&pk);
+    if (!raw) return 0;
+    const unsigned char *t = raw + dec - 0x9C;
+    int w = t[0x44] | t[0x45] << 8, h = t[0x46] | t[0x47] << 8, comp = t[0x4A];
+    int fmt = comp == 0x22 ? LIVERY_TEX_DXT1 : comp == 0x24 ? LIVERY_TEX_DXT3 : comp == 0x20 ? LIVERY_TEX_ARGB32 : 0;
+    long len = fmt == LIVERY_TEX_ARGB32 ? (long)w * h * 4 : (long)((w + 3) / 4) * ((h + 3) / 4) * (fmt == LIVERY_TEX_DXT1 ? 8 : 16);
+    if (!fmt || w < 1 || h < 1 || w > 2048 || h > 2048 || len > dec - 0x9C) {
+        printf("livery: MW CARS/TEXTURES.BIN %08x: format %02x %dx%d not read\n", (unsigned)key, comp, w, h);
+        free(raw); return 0;
+    }
+    out->w = w; out->h = h; out->fmt = fmt; out->data = raw; out->len = len;
+    return 1;
+}
+/* which of n keys the shared pack holds (has[i] = 1/0); 0 = no pack */
+int livery_mw_shared_has(const uint32_t *keys, int n, unsigned char *has)
+{
+    Pack pk;
+    if (!pack_open(MW_ROOT "/CARS/TEXTURES.BIN", &pk)) return 0;
+    for (int i = 0; i < n; i++) has[i] = (unsigned char)pack_has(&pk, keys[i]);
+    pack_close(&pk);
+    return 1;
+}
+/* which of n vinyl TEXTUREs the car's VINYLS.BIN holds (the art and its _MASK, as the composite
+   needs); 0 = no pack */
+int livery_mw_vinyls_has(const char *src, const char *const *tex, int n, unsigned char *has)
+{
+    char path[256]; snprintf(path, sizeof path, MW_ROOT "/CARS/%s/VINYLS.BIN", src);
+    Pack pk;
+    if (!pack_open(path, &pk)) return 0;
+    for (int i = 0; i < n; i++) {
+        char nm[96]; snprintf(nm, sizeof nm, "%s_%s", src, tex[i]);
+        uint32_t h = bhash_from(nm, 0xffffffffu);
+        has[i] = (unsigned char)(pack_has(&pk, h) && pack_has(&pk, bhash_from("_MASK", h)));
+    }
+    pack_close(&pk);
+    return 1;
+}
