@@ -136,6 +136,7 @@ int addcar_index(const char *name)
     return -1;
 }
 int addcar_game(int i) { return i >= 0 && i < g_n ? k_cars[g_idx[i]].game : 0; }
+const char *addcar_src(int i) { return i >= 0 && i < g_n ? k_cars[g_idx[i]].src : NULL; }   /* liveries (livery.c) */
 int addcar_is_type(int type) { return type >= ADDCAR_RETAIL_TYPES && type < ADDCAR_RETAIL_TYPES + g_n; }
 
 /* ---- conversion into the cache ---- */

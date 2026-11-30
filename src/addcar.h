@@ -24,6 +24,7 @@ const char *addcar_name(int i);          /* its UG2 name (type ADDCAR_RETAIL_TYP
 int addcar_index(const char *name);      /* -1 = not an add-on car */
 int addcar_is_type(int type);            /* 1 = type is an add-on car */
 int addcar_game(int i);                  /* its game: CC_GAME_MW 1 / CC_GAME_CARBON 2 */
+const char *addcar_src(int i);           /* its source game's CARS/<folder> (liveries: livery.c) */
 const char *addcar_lot_twin(const char *name);   /* career lot: the UG2 car it unlocks with (NULL = open) */
 /* C7: car i's source game (CC_GAME_*), its badge / brand texture name suffixes in that game's
    front end (brand NULL: UG2 has the make's logo); the logo cache path (shop.c builds it) */

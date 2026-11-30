@@ -63,6 +63,7 @@
 #include "canyon.h"
 #include "xpcity.h"
 #include "addcar.h"
+#include "livery.h"   /* add-on car liveries (LIVERY_PLAN.md L1-L3): addon_livery_skin */
 #include "msim.h"
 #include "carconv.h"   /* CC_VERSION */
 static int n2_find_record(const unsigned char *g, long len, const char *name, unsigned char *out);
@@ -4997,9 +4998,99 @@ static GLuint decal_tex(const char *dataroot, const N2CarConfig *cfg, unsigned c
     g_decal_cache[g_ndecal_cache].key = key; g_decal_cache[g_ndecal_cache++].tex = id;
     return id;
 }
+/* ---- add-on car liveries (livery.h; E:/re-tools/out/LIVERY_PLAN.md L1-L3) ----
+   An MW add-on car with a livery (for now: a livery.txt line, livery_test_spec) wears its
+   game's composited skin (DUMMY_SKIN1, livery_mw.c) as the skin overlay: the texels the vinyl
+   touches carry the composite (alpha 255), the rest show the paint, which is the livery's base
+   paint (g_liv_paint) on every painted mesh. Built once per change, like the vinyl skin below.
+   A UG2 car, or an add-on car without a livery or its files, takes the path below unchanged. */
+static struct { char car[32]; int on; LiverySpec spec; } g_liv;   /* the car's line, read once per car */
+static int g_liv_paint_ok; static float g_liv_paint[3];
+static unsigned liv_ticks(void) { return SDL_GetTicks(); }
+static int addon_livery_skin(const char *car, const N2CarConfig *cfg)
+{
+    if (strcmp(g_liv.car, car)) {   /* a new car: no file is read unless it is an MW add-on car */
+        snprintf(g_liv.car, sizeof g_liv.car, "%s", car);
+        g_liv.on = g_liv_paint_ok = 0;
+        livery_set_clock(liv_ticks);
+        if (livery_game(car)) g_liv.on = livery_test_spec(car, &g_liv.spec) && livery_available(car);
+    }
+    if (!g_liv.on) return 0;
+    LiverySpec s = g_liv.spec;
+    unsigned char base[4];
+    g_liv_paint_ok = livery_base_colour(&s, base);
+    if (g_liv_paint_ok) for (int c = 0; c < 3; c++) g_liv_paint[c] = base[c] / 255.0f;
+    else {   /* no paint part: the car's own paint under the vinyl (gloss: MW's paint GLOSS 128) */
+        const StockPaint *p = paint_part(cfg->paint[0]);
+        for (int c = 0; c < 3; c++) base[c] = p ? p->rgb[c] : (unsigned char)(g_stock_paint_ok ? g_stock_paint[c] * 255.0f + 0.5f : 128);
+        s.base_rgba = base[0] | base[1] << 8 | base[2] << 16 | 0x80u << 24;
+    }
+#ifdef __vita__
+    const int S = 256;   /* what the Vita's upload halves every 512 texture to (as the vinyl skin) */
+#else
+    const int S = getenv("OPENUG2_SKIN_SIZE") ? atoi(getenv("OPENUG2_SKIN_SIZE")) == 256 ? 256 : LIVERY_SIZE : LIVERY_SIZE;
+#endif
+    char sig[sizeof g_skin_sig];
+    snprintf(sig, sizeof sig, "LIVERY %s %s %x %x %x:%x:%x:%x %x %d", car, s.preset, (unsigned)s.paint, (unsigned)s.vinyl,
+             (unsigned)s.colour[0], (unsigned)s.colour[1], (unsigned)s.colour[2], (unsigned)s.colour[3], (unsigned)s.base_rgba, S);
+    if (!strcmp(sig, g_skin_sig)) return 1;
+    snprintf(g_skin_sig, sizeof g_skin_sig, "%s", sig);
+    skin_keys_add(car, NULL, 0, 0);
+    uint32_t t0 = SDL_GetTicks();
+    const long N = (long)LIVERY_SIZE * LIVERY_SIZE;
+    unsigned char *rgba = (unsigned char *)malloc((size_t)N * 4), *cover = (unsigned char *)malloc((size_t)N);
+    int ok = rgba && cover && livery_build(car, &s, rgba, cover);
+    uint32_t t1 = SDL_GetTicks();
+    if (g_skin_tex) { glDeleteTextures(1, &g_skin_tex); g_skin_tex = 0; }
+    N2Tex t; memset(&t, 0, sizeof t);
+    t.w = t.h = S;
+    t.rgb = ok ? (unsigned char *)malloc((size_t)S * S * 3) : NULL;
+    t.alpha = ok ? (unsigned char *)malloc((size_t)S * S) : NULL;
+    if (t.rgb && t.alpha) {
+        int f = LIVERY_SIZE / S;   /* 1, or 2: each texel the box under it, colours weighted by cover */
+        for (int y = 0; y < S; y++)
+            for (int x = 0; x < S; x++) {
+                unsigned sum[3] = { 0, 0, 0 }, cv = 0;
+                for (int j = 0; j < f; j++)
+                    for (int i = 0; i < f; i++) {
+                        long si = (long)(y * f + j) * LIVERY_SIZE + x * f + i;
+                        cv += cover[si];
+                        for (int c = 0; c < 3; c++) sum[c] += rgba[si * 4 + c] * (unsigned)cover[si];
+                    }
+                long o = (long)y * S + x;
+                for (int c = 0; c < 3; c++) t.rgb[o * 3 + c] = cv ? (unsigned char)((sum[c] + cv / 2) / cv) : base[c];
+                t.alpha[o] = (unsigned char)((cv + (unsigned)(f * f) / 2) / (unsigned)(f * f));
+            }
+#ifdef __vita__
+        t.prehalved = 1;
+#endif
+        g_skin_tex = upload_tex(&t);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    if (rgba && ok && getenv("OPENUG2_LIVERY_DUMP")) {   /* the 512 composite, raw RGBA (sim check) */
+        FILE *df = fopen(getenv("OPENUG2_LIVERY_DUMP"), "wb");
+        if (df) { fwrite(rgba, 4, (size_t)N, df); fclose(df); }
+    }
+    free(t.rgb); free(t.alpha); free(rgba); free(cover);
+    printf("livery: %s: %s %s, vinyl %s, paint %s: skin %s at %d, composite %u ms, upload %u ms\n", car,
+           s.preset[0] && strcmp(s.preset, "custom") ? "preset" : "custom", s.preset, livery_part_name(s.game, s.vinyl),
+           livery_part_name(s.game, s.paint), g_skin_tex ? "built" : "FAILED", S, (unsigned)(t1 - t0), (unsigned)(SDL_GetTicks() - t1));
+    g_skin_diag = 1; g_skin_diag_n = g_skin_diag_hit = 0;
+    if (!ok) { g_liv.on = g_liv_paint_ok = 0; g_skin_sig[0] = 0; return 0; }   /* as before, next frame on */
+    return 1;
+}
+/* the base paint the livery puts on car's painted meshes; 0 = none (the car's own) */
+static int livery_paint_for(const char *car, float rgb[3])
+{
+    if (!g_liv.on || !g_liv_paint_ok || !car || strcmp(car, g_liv.car)) return 0;
+    memcpy(rgb, g_liv_paint, sizeof g_liv_paint);
+    return 1;
+}
 static void car_skin_update(const char *dataroot, const char *car, const N2CarConfig *cfg,
                             const unsigned char *ctdata, long ctlen)
 {
+    if (addon_livery_skin(car, cfg)) return;   /* an add-on car's livery (above) */
     /* 0x637050: a layer's colours before any is chosen */
     static const char *const defcol[3] = { "VINYL_L1_COLOR09", "VINYL_L1_COLOR02", "VINYL_L2_COLOR11" };
     VinylLayer L[VINYL_LAYERS]; memset(L, 0, sizeof L);
@@ -15741,6 +15832,7 @@ static void tt_old_take(const N2Scene *car, GpuMesh *cgm, int ncar, int own_mesh
     if (pp) { for (int c = 0; c < 3; c++) g_tt_old.paint[c] = pp->rgb[c] / 255.0f; g_tt_old.pmat = pp->mat; }
     else if (g_stock_paint_ok) { memcpy(g_tt_old.paint, g_stock_paint, sizeof g_tt_old.paint); g_tt_old.pmat = g_stock_paint_mat; }
     else { g_tt_old.paint[0] = g_tt_old.paint[1] = g_tt_old.paint[2] = 0.5f; g_tt_old.pmat = g_stock_paint_mat; }
+    livery_paint_for(g_liv.car, g_tt_old.paint);   /* its livery's base paint (g_liv: still the outgoing car) */
     printf("turntable: the outgoing car kept (%d meshes%s, %d textures, %d rim meshes)\n",
            ncar, own_mesh ? "" : " shared", n, g_tt_old.nrim);
 }
@@ -28023,6 +28115,7 @@ int main(int argc, char **argv) {
                             if (pp) { for (int c = 0; c < 3; c++) view.paint[c] = pp->rgb[c] / 255.0f; view.pmat = pp->mat; }
                             else if (g_stock_paint_ok) { memcpy(view.paint, g_stock_paint, sizeof view.paint); view.pmat = g_stock_paint_mat; }
                             else { view.paint[0] = view.paint[1] = view.paint[2] = 0.5f; view.pmat = g_stock_paint_mat; }
+                            livery_paint_for(carname, view.paint);   /* a livery's base paint (addon_livery_skin) */
                             float M[16], Wm[16], at[3] = { g_room_carM[12], g_room_carM[13], g_room_carM[14] };
                             mat_mul(Rc, g_room_carM, M); mat_mul(Rc, g_room_wheelM, Wm);
                             tt_car_draw(&view, &rp, MVP, M, Wm, at, look);
@@ -30081,7 +30174,8 @@ int main(int argc, char **argv) {
             float ppaint[3]; uint32_t pmat = g_stock_paint_mat;
             const StockPaint *pp = paint_part(carcfg.paint[0]);   /* the Paint Shop's base paint */
             if (pp) { for (int c = 0; c < 3; c++) ppaint[c] = pp->rgb[c] / 255.0f; pmat = pp->mat; }
-            float *pnt = g_dbg.paint_override ? g_dbg.paint : pp ? ppaint : g_stock_paint_ok ? g_stock_paint : paint;
+            int liv_paint = livery_paint_for(carname, ppaint);   /* a livery's base paint (addon_livery_skin) */
+            float *pnt = g_dbg.paint_override ? g_dbg.paint : pp || liv_paint ? ppaint : g_stock_paint_ok ? g_stock_paint : paint;
             /* 0x50f310's slots: spoiler 0xc, roof 7, exhaust 0x10 (an
                aftermarket part), brakes: performance parts 0x28 / 0x29 / 0x2b */
             CatPaint cp_spoiler = cat_paint(&carcfg, 1, carcfg.parts[N2_PART_SPOILER] != 0);
