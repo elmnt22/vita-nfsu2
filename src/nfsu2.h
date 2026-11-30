@@ -2490,6 +2490,28 @@ static uint32_t n2_lamp_pick(const char *a, const char *kit, const char *b, cons
         for (int i = 0; c[j] && i < nkeys; i++) if (keys[i] == c[j]) return c[j];
     return h;
 }
+/* MW / Carbon lamp state (MW CarRenderInfo::UpdateLightStateTextures 0x737e30, NFSC 0x7adc90):
+ * every frame the headlights take ReplaceHeadlightHash[1] (_ON, _GLASS_ON) and the brake
+ * lamps ReplaceBrakelightHash[lit] (_OFF / _ON, _GLASS_OFF / _GLASS_ON), lit = the brake
+ * light is on (mOnLights 8 / 0x10 / 0x20) and not broken. UG2 (0x60c940) keeps _OFF.
+ * An add-on car's brake slot that resolved to an _OFF key records its _ON partner here;
+ * the draw binds the partner while the car's brake lights are on (n2_lamp_lit_key). */
+static uint32_t g_n2_lamp_lit[512][2]; static int g_n2_lamp_nlit;
+static uint32_t n2_lamp_lit_key(uint32_t k) {
+    for (int i = 0; k && i < g_n2_lamp_nlit; i++) if (g_n2_lamp_lit[i][0] == k) return g_n2_lamp_lit[i][1];
+    return 0;
+}
+static uint32_t n2_lamp_pick_lit(const char *a, const char *kit, const char *off, const char *on,
+                                 const uint32_t *keys, int nkeys, int addon) {
+    uint32_t r = n2_lamp_pick(a, kit, off, on, keys, nkeys);
+    if (!addon || !keys) return r;
+    uint32_t lit = r == n2_lamp_hash(a, off) ? n2_lamp_hash(a, on) : r == n2_lamp_hash(kit, off) ? n2_lamp_hash(kit, on) : 0;
+    int have = 0;
+    for (int j = 0; lit && j < nkeys && !have; j++) have = keys[j] == lit;
+    if (!have || n2_lamp_lit_key(r)) return r;
+    if (g_n2_lamp_nlit < 512) { g_n2_lamp_lit[g_n2_lamp_nlit][0] = r; g_n2_lamp_lit[g_n2_lamp_nlit][1] = lit; g_n2_lamp_nlit++; }
+    return r;
+}
 static int n2_lamp_remap(const char *part, uint32_t *slots, int n, const uint32_t *keys, int nkeys) {
     int any = 0;
     for (int i = 0; i < n; i++) {
@@ -2513,13 +2535,31 @@ static int n2_lamp_remap(const char *part, uint32_t *slots, int n, const uint32_
     char khead[48], kbrake[48];
     snprintf(khead, sizeof khead, "%s_KIT00_HEADLIGHT", car);
     snprintf(kbrake, sizeof kbrake, "%s_KIT00_BRAKELIGHT", car);
+    int addon = keys && n2_car_dir && n2_car_dir(car);
     for (int i = 0; i < n; i++) {
         uint32_t k = slots[i];
-        if (k == 0xa7e6ea53u || k == 0xa532fc46u) slots[i] = n2_lamp_pick(head, khead, "_OFF", "_ON", keys, nkeys);
-        else if (k == 0x267d188cu || k == 0xf68ef19fu) slots[i] = n2_lamp_pick(head, khead, "_GLASS_OFF", "_GLASS_ON", keys, nkeys);
-        else if (k == 0xd947f346u || k == 0x02b52399u) slots[i] = n2_lamp_pick(brake, kbrake, "_OFF", "_ON", keys, nkeys);
-        else if (k == 0x000bcbbfu || k == 0x01f40b32u) slots[i] = n2_lamp_pick(brake, kbrake, "_GLASS_OFF", "_GLASS_ON", keys, nkeys);
-        else if (k == 0x3617dcfcu || k == 0x1d33b7b5u) slots[i] = n2_lamp_hash(car, "_CENTRE_BRAKELIGHT_OFF");
+        /* an add-on car's headlights: _ON first (MW / Carbon draw them lit always) */
+        if (k == 0xa7e6ea53u || k == 0xa532fc46u)
+            slots[i] = addon ? n2_lamp_pick(head, khead, "_ON", "_OFF", keys, nkeys) : n2_lamp_pick(head, khead, "_OFF", "_ON", keys, nkeys);
+        else if (k == 0x267d188cu || k == 0xf68ef19fu)
+            slots[i] = addon ? n2_lamp_pick(head, khead, "_GLASS_ON", "_GLASS_OFF", keys, nkeys)
+                             : n2_lamp_pick(head, khead, "_GLASS_OFF", "_GLASS_ON", keys, nkeys);
+        else if (k == 0xd947f346u || k == 0x02b52399u) slots[i] = n2_lamp_pick_lit(brake, kbrake, "_OFF", "_ON", keys, nkeys, addon);
+        else if (k == 0x000bcbbfu || k == 0x01f40b32u) slots[i] = n2_lamp_pick_lit(brake, kbrake, "_GLASS_OFF", "_GLASS_ON", keys, nkeys, addon);
+        else if (k == 0x3617dcfcu || k == 0x1d33b7b5u) {
+            /* UG2: <CAR>_CENTRE_BRAKELIGHT_OFF. MW / Carbon have no such art:
+               BRAKELIGHT_CENTRE / _GLASS_CENTRE take the brakelight part's own
+               _OFF / _GLASS_OFF (_ON) like the side lamps (MW CarInfo.cpp
+               MappedLightHash[4] / [9], CarRender.cpp centre_light_state_hash).
+               Left unresolved, R8's roof strip drew as paint under the
+               brakelight material's x3 diffuse -- pale blue (review 2). UG2
+               cars (LANCEREVO8 lacks the art) stay as they were. */
+            uint32_t u = n2_lamp_hash(car, "_CENTRE_BRAKELIGHT_OFF");
+            int have = !addon;
+            for (int j = 0; !have && j < nkeys; j++) have = keys[j] == u;
+            slots[i] = have ? u : k == 0x3617dcfcu ? n2_lamp_pick_lit(brake, kbrake, "_OFF", "_ON", keys, nkeys, addon)
+                                                    : n2_lamp_pick_lit(brake, kbrake, "_GLASS_OFF", "_GLASS_ON", keys, nkeys, addon);
+        }
     }
     return 1;
 }

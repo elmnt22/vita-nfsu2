@@ -25,6 +25,9 @@ files[1] |= {'SOUND/MIXMAPS/MAPOUTPUT.mxb', 'SOUND/MIXMAPS/MAPOUTPUTDRG.mxb'}
 files[2] |= {'SOUND/MIXMAPS/mapoutputcircuit.mxb', 'SOUND/MIXMAPS/mapoutputdrift.mxb'}
 for p in re.findall(r'"((?:mw|carbon)/SOUND/[^"]+\.gin)"', A):
     d, rel = p.split('/', 1); files[gdir[d]].add(rel)
+# MW cars' CAR_<CarID>_ENG_MB_EE (the player's and the AI's EE patch, addcar_ee_path) and CAR_TRANNY
+for cid in re.findall(r'(\d+)u \} \},', rd('addcar_mwhyb.h')): files[1].add('SOUND/ENGINE/CAR_%02d_ENG_MB_EE.abk' % int(cid))
+files[1].add('SOUND/ENGINE/CAR_TRANNY.abk')
 H = rd('addcar_hyb.h')
 for c in re.split(r'\n    \{ "', H)[1:]:
     for L, (cap, i) in enumerate(re.findall(r'\}, (\d+)u, (-?\d+),', c)[:2]):

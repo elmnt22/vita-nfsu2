@@ -19,6 +19,11 @@
 #include "xmix_tab.inc"
 #include "addcar_mixattr.h"
 
+#ifdef OPENUG2_SIM_PRE_H
+/* sim A/B (OPENUG2_SND_AB): the name caches checked against the table scans on every hit */
+static long g_lk_n, g_lk_bad; static int g_lk_ab = -1;
+static void xm_ab_check(int same) { if (g_lk_ab < 0) g_lk_ab = getenv("OPENUG2_SND_AB") != NULL; if (g_lk_ab) { g_lk_n++; g_lk_bad += !same; } }
+#endif
 /* ---- NFSMixShape ---- */
 static int xm_q15_db(int ndB)              /* GetQ15FromHundredthsdB */
 {
@@ -554,11 +559,25 @@ static void xt_outputs(const XmTun *t, int *o, int zone, int player)
 static XmInst g_xpl;                          /* the player's car (state 2 of its game) */
 static XmInst g_xai[CARSFX_AI_MAX];           /* AI car k (state 3) */
 static int g_xpl_game = -1, g_xai_game[CARSFX_AI_MAX], g_xdrag, g_xdrift;
-static const AcMixAttr *xm_attr(const char *car)
+static const AcMixAttr *xm_attr_scan(const char *car)
 {
-    if (!car) return NULL;
     for (size_t k = 0; k < sizeof k_mixattr / sizeof *k_mixattr; k++) if (!strcmp(k_mixattr[k].name, car)) return &k_mixattr[k];
     return NULL;
+}
+/* the last 8 names looked up (main thread: carsfx only): one strcmp a call instead of a table scan */
+static const AcMixAttr *xm_attr(const char *car)
+{
+    static char cn[8][32]; static const AcMixAttr *ca[8]; static int nc, rr;
+    if (!car) return NULL;
+    for (int i = 0; i < nc; i++) if (!strcmp(cn[i], car)) {
+#ifdef OPENUG2_SIM_PRE_H
+        xm_ab_check(ca[i] == xm_attr_scan(car));
+#endif
+        return ca[i];
+    }
+    const AcMixAttr *a = xm_attr_scan(car);
+    if (strlen(car) < sizeof cn[0]) { int i = nc < 8 ? nc++ : (rr++ & 7); snprintf(cn[i], sizeof cn[i], "%s", car); ca[i] = a; }
+    return a;
 }
 /* the race's map choice (carsfx_race_begin): a drag race takes MAPOUTPUTDRG, a drift event mapoutputdrift */
 static void xm_race(int drag, int drift)

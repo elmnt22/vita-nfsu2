@@ -3274,8 +3274,9 @@ static int prepare_car_switch_(CarSwitchCandidate *candidate,
     snprintf(sk, sizeof sk, "%s_SKIN1", name);
     uint32_t skin1 = skin_hash(sk), skinn = skin1;
     if (g_load_skin > 1) { snprintf(sk, sizeof sk, "%s_SKIN%d", name, g_load_skin); skinn = skin_hash(sk); }
-    for (int i = 0; i < candidate->nmesh; i++) {
-        uint32_t key = candidate->scene.meshes[i].texkey;
+    for (int i = 0; i < 2 * candidate->nmesh; i++) {   /* second pass: add-on brake lamps' _ON art */
+        uint32_t key = candidate->scene.meshes[i % candidate->nmesh].texkey;
+        if (i >= candidate->nmesh) key = n2_lamp_lit_key(key);
         if (!key) continue;
         int seen = 0;
         for (int j = 0; j < candidate->ntextures; j++)
@@ -3757,9 +3758,11 @@ static int prepare_body_kit(BodyKitCandidate *kit,
     if(glGetError()!=GL_NO_ERROR)KIT_FAIL("GL error before upload");
     kit->gpu=upload_scene(&kit->scene);
     if(!kit->gpu || glGetError()!=GL_NO_ERROR)KIT_FAIL("GPU upload failed");
-    for(int i=0;i<kit->scene.count;i++) {
-        if(!kit->gpu[i].vbo || !kit->gpu[i].nbo || !kit->gpu[i].ibo)KIT_FAIL("mesh %d has no buffers",i);
-        uint32_t tk=kit->scene.meshes[i].texkey;int seen=!tk||skin_key(tk)||kit->scene.meshes[i].car_decal;   /* the skin is composited, decals bound apart */
+    for(int i=0;i<2*kit->scene.count;i++) {   /* second pass: add-on brake lamps' _ON art */
+        int mi=i%kit->scene.count;
+        if(i<kit->scene.count && (!kit->gpu[i].vbo || !kit->gpu[i].nbo || !kit->gpu[i].ibo))KIT_FAIL("mesh %d has no buffers",i);
+        uint32_t tk=kit->scene.meshes[mi].texkey;if(i>=kit->scene.count)tk=n2_lamp_lit_key(tk);
+        int seen=!tk||skin_key(tk)||kit->scene.meshes[mi].car_decal;   /* the skin is composited, decals bound apart */
         for(int j=0;j<ncached;j++)if(cached[j]==tk)seen=1;
         for(int j=0;j<kit->ntextures;j++)if(kit->keys[j]==tk)seen=1;
         if(seen)continue;
@@ -6961,6 +6964,17 @@ static const CarSwitchCandidate *rt_tvisual(int i)
 static int rt_tshown(int i) {
     if (g_rp_vis) return i >= 0 && i < g_rt.ntr && i < RT_TMAX && g_rp_on[RP_TR0 + i];
     return i >= 0 && i < g_rt.ntr && airacer_mover(g_rt.tcar[i].r) != 0;
+}
+/* AI draw slot k's brake lights (its add-on brake lamp art, n2_lamp_lit_key): as its flares */
+static int ai_lamp_lit(int k) {
+    if (k >= RT_T0) {
+        int i = k - RT_T0;
+        if (i >= RT_TMAX || i >= g_rt.ntr || !g_rt.tcar[i].s) return 0;
+        return rp_up() ? (g_rp_lt[RP_TR0 + i] & RPL_BRAKE) != 0 : car_brake_lit(g_rt.tcar[i].s);
+    }
+    int r = k - RT_K0;
+    if (k < RT_K0 || r >= AIRACE_MAX || r >= g_rt.n || !g_rt.car[r].s) return 0;
+    return rp_up() ? (g_rp_lt[RP_OPP0 + r] & RPL_BRAKE) != 0 : car_brake_lit(g_rt.car[r].s);
 }
 /* an opponent in the world (free roam's encounter cars are Deactivated,
    0x5f6e20, until the encounter manager places one) */
@@ -19215,8 +19229,9 @@ int main(int argc, char **argv) {
         wheelmesh = make_wheel(wR, wHW); have_wheel = 1;
         /* decode + upload each distinct texture actually bound by a mesh */
         BMARK("car step main.c:%d", __LINE__);
-        for (int i = 0; i < ncar; i++) {
-            uint32_t tk = car.meshes[i].texkey; if (!tk || car.meshes[i].car_decal) continue;
+        for (int i = 0; i < 2 * ncar; i++) {   /* second pass: add-on brake lamps' _ON art (n2_lamp_lit_key) */
+            const N2Mesh *lm = &car.meshes[i % ncar];
+            uint32_t tk = i < ncar ? lm->texkey : n2_lamp_lit_key(lm->texkey); if (!tk || lm->car_decal) continue;
             int seen = 0; for (int j = 0; j < nmap; j++) if (mapkey[j]==tk) seen = 1;
             if (seen || nmap >= (int)(sizeof mapkey / sizeof mapkey[0])) continue;
             N2Tex ct;
@@ -22265,8 +22280,15 @@ int main(int argc, char **argv) {
                    (zeroing vel does not reach it), crept off the trimmed ground
                    and fell -- the camera chasing it round the room. Held at the
                    spot the room opened on, the sim restarted at rest. */
+                /* Creep means 0.1 m: the ground point moves a few cm by itself
+                   -- a restart lifts an msim car to MW's placement height along
+                   its up axis (0.1 rad floor here) and it drops back, and the
+                   body's pitch on its springs swings the point while it settles.
+                   At 0.02 m CHALLENGERN (0.24 m lift, tall body) was re-held
+                   every tick, never landed and climbed 0.23 m a tick (review 2,
+                   fe log, 834 restarts). */
                 float dx = carpos[0] - g_room_carhold[0], dy = carpos[1] - g_room_carhold[1];
-                if (dx*dx + dy*dy > 0.02f*0.02f || carpos[2] < g_room_carhold[2] - 0.3f) {
+                if (dx*dx + dy*dy > 0.1f*0.1f || carpos[2] < g_room_carhold[2] - 0.3f) {
                     static int told;
                     if (told++ < 3) printf("showroom: the car drifted %.2f m (z %+.2f), held at (%.1f, %.1f)\n",
                                            sqrtf(dx*dx + dy*dy), carpos[2] - g_room_carhold[2], g_room_carhold[0], g_room_carhold[1]);
@@ -30019,6 +30041,9 @@ int main(int argc, char **argv) {
 #endif
             else g_rp_plights = (g_rp_plights & ~RPL_TAIL) | (brake_lights ? RPL_TAIL : 0);
             int tail_on=g_dbg.night_mode || brake_lights;
+            /* an add-on car's brake lamp art: _ON while its brake lights are (MW 0x737e30 /
+               NFSC 0x7adc90), as its flares (car_light_flares); the front end keeps _OFF */
+            int plamp_lit = !g_showroom && (rp_up() ? (g_rp_lt[0] & RPL_BRAKE) != 0 : g_n2 && car_brake_lit(g_n2));
             int vq=g_dbg.vehicle_quality<0?0:g_dbg.vehicle_quality>2?2:g_dbg.vehicle_quality;
             static const float qspec[3]={.55f,1.0f,1.10f};
             static const float qenv[3]={.20f,1.0f,1.35f};
@@ -30277,6 +30302,9 @@ int main(int argc, char **argv) {
                 if (prc) { tex = prc[i].tex; hasalpha = prc[i].hasalpha; texmode = prc[i].texmode; }
                 else for (int j = 0; j < nmap; j++) if (mapkey[j]==cgm[i].texkey) {
                     tex = maptex[j]; hasalpha = mapalpha[j]; texmode = mapmode[j]; break; }
+                {   uint32_t lk = plamp_lit ? n2_lamp_lit_key(cgm[i].texkey) : 0;   /* brake lamp _ON */
+                    for (int j = 0; lk && j < nmap; j++) if (mapkey[j] == lk) {
+                        tex = maptex[j]; hasalpha = mapalpha[j]; texmode = mapmode[j]; break; } }
                 if (g_skin_diag && (c == N2_CAR_BODY || c == N2_CAR_MISC) && !tex) {
                     if (skin_mesh(cgm[i].texkey)) g_skin_diag_hit++;
                     int seen = 0;
@@ -30742,6 +30770,7 @@ int main(int argc, char **argv) {
                     }
                 }
 #endif
+                int alamp_lit = g_n2_lamp_nlit && ai_lamp_lit(k);
                 for (int oi = 0; oi < draw_nmesh; oi++) {
                     int i = rord ? rord[oi] : oi;
                     if (mlead && mlead[i] == -1) continue;   /* drawn with its group */
@@ -30762,6 +30791,9 @@ int main(int argc, char **argv) {
                     for(int j=0;j<draw_nmap;j++)if(draw_mapkey[j]==draw_gpu[i].texkey){
                         tex=draw_maptex[j];hasalpha=draw_mapalpha[j];texmode=draw_mapmode[j];break;
                     }
+                    {   uint32_t lk=alamp_lit?n2_lamp_lit_key(draw_gpu[i].texkey):0;   /* brake lamp _ON */
+                        for(int j=0;lk&&j<draw_nmap;j++)if(draw_mapkey[j]==lk){
+                            tex=draw_maptex[j];hasalpha=draw_mapalpha[j];texmode=draw_mapmode[j];break;} }
                     uint32_t material=draw_gpu[i].car_material;
                     int dark=n2_car_dark_trim(material),metal=n2_car_metal_trim(material);
                     int heademit=0;   /* lamp textures stay _OFF (0x60c940) */

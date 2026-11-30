@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* band center RPMs (idle / powerband / scream) */
 static const float ENG_CENTER[3] = { 1500.0f, 4000.0f, 7000.0f };
@@ -636,7 +637,32 @@ static const AcMwCtl *mw_ctl_of(const char *name) {
 static int mw_is_mw(const AcMwCtl *d) { return d && d >= k_mwctl && d < k_mwctl + sizeof k_mwctl / sizeof *k_mwctl; }
 int audio_mw_tranny(const char *carname) { const AcMwCtl *c = carname ? mw_ctl_of(carname) : NULL; return c && c->tranny; }
 int audio_mw_shifting(void) { return mw_is_mw(g_mwc.d) && g_mwc.sst != SH_NONE; }
-static int mw_cos(int i) { return (int)(32767.0f * cosf((float)i * 3.14159265f / 1024.0f) + 0.5f); }   /* g_nArrayCosTable[513] */
+/* g_nArrayCosTable[513]: filled once (mw_ctl_init, before any controller runs) with the same expression, so the
+   controllers' curves read a table instead of two cosf calls per lookup */
+static int g_mw_cos[513], g_mw_cos_ok;
+static void mw_cos_init(void) {
+    if (g_mw_cos_ok) return;
+    for (int i = 0; i <= 512; i++) g_mw_cos[i] = (int)(32767.0f * cosf((float)i * 3.14159265f / 1024.0f) + 0.5f);
+    g_mw_cos_ok = 1;
+}
+#ifdef OPENUG2_SIM_PRE_H
+static int g_mwab = -1; static volatile long g_mwab_n, g_mwab_bad;   /* sim A/B: each lookup checked against cosf */
+static long g_mwab_ln, g_mwab_lbad;                                 /* and audio_mw_ai's name cache against the scan */
+const char *audio_ab_report(void) {
+    static char b[192];
+    snprintf(b, sizeof b, "cos table: %ld lookups checked, %ld differ; controller name cache: %ld hits checked, %ld differ",
+             (long)g_mwab_n, (long)g_mwab_bad, g_mwab_ln, g_mwab_lbad);
+    return b;
+}
+#endif
+static int mw_cos(int i) {
+    if (!g_mw_cos_ok) mw_cos_init();
+#ifdef OPENUG2_SIM_PRE_H
+    if (g_mwab < 0) g_mwab = getenv("OPENUG2_SND_AB") != NULL;
+    if (g_mwab) { g_mwab_n++; if ((int)(32767.0f * cosf((float)i * 3.14159265f / 1024.0f) + 0.5f) != g_mw_cos[i]) g_mwab_bad++; }
+#endif
+    return g_mw_cos[i];
+}
 /* NFSMixShape::GetCurveOutput SHAPE_UP_EQPWR_SQ (Q15 out): DWN_EQPWR_SQ(0x7fff - x) */
 static int mw_up_eqpwr_sq(int x) {
     x = 0x7fff - (x < 0 ? 0 : x > 0x7fff ? 0x7fff : x);
@@ -695,6 +721,7 @@ static void mw_cleanup(MwCtl *c) {   /* CleanUpShiftFX + PostShiftFX_End */
     c->sst = SH_NONE; c->schg = SH_NONE;
 }
 static void mw_ctl_init(MwCtl *c, const AcMwCtl *d, int lvl) {
+    mw_cos_init();
     memset(c, 0, sizeof *c);
     c->d = d;
     if (!c->d) return;
@@ -1053,7 +1080,19 @@ static float g_mwai_t[8];
 int audio_mw_ai(int k, const char *car, float pct, float thr, int gear, int top, float mph, float dt, float out[3]) {
     if (k < 0 || k >= 8) return 0;
     MwCtl *c = &g_mwai[k];
-    const AcMwCtl *d = car ? mw_ctl_of(car) : NULL;
+    const AcMwCtl *d = NULL;
+    if (car) {   /* the slot's car, looked up once per name (main thread) */
+        static char nm[8][32]; static const AcMwCtl *dd[8]; static int have[8];
+        if (!have[k] || strcmp(nm[k], car)) {
+            dd[k] = mw_ctl_of(car);
+            have[k] = strlen(car) < sizeof nm[k];
+            if (have[k]) snprintf(nm[k], sizeof nm[k], "%s", car);
+        }
+#ifdef OPENUG2_SIM_PRE_H
+        else if (g_mwab > 0) { g_mwab_ln++; g_mwab_lbad += dd[k] != mw_ctl_of(car); }
+#endif
+        d = dd[k];
+    }
     if (!d) { c->d = NULL; return 0; }
     if (c->d != d || dt < 0.0f) { mw_ctl_init(c, d, 0); g_mwai_t[k] = 0.0f; }   /* the stock ShiftSND(0) */
     const float t = 735.0f / 44100.0f;
@@ -2849,8 +2888,38 @@ static void audio_mix_body(void *ud, Uint8 *stream, int len) {
     memset(fxb, 0, sizeof(float) * (size_t)ncar);
     memset(fxs, 0, sizeof(float) * (size_t)ncar);
     memset(cars_s, 0, sizeof(float) * (size_t)ncar);
+#ifdef OPENUG2_SIM_PRE_H
+    {   /* sim only (OPENUG2_SND_TIMERS): the mixer's time on the car voices, the MW AI EE voices (607..670), the rest */
+        static int on = -1; static double tc, te, tf, ts; static long nsm;
+        if (on < 0) on = getenv("OPENUG2_SND_TIMERS") != NULL;
+        if (on) {
+            struct timespec t0, t1, t2, t3;
+            timespec_get(&t0, TIME_UTC);
+            for (int v = 0; v < AUDIO_CARVOICES; v++) car_voice_mix(v, cars, cars_s, ncar);
+            timespec_get(&t1, TIME_UTC);
+            for (int v = 0; v < 607; v++) fx_voice_mix(v, fxb, fxs, ncar);
+            timespec_get(&t2, TIME_UTC);
+            for (int v = 607; v < AUDIO_FXVOICES; v++) fx_voice_mix(v, fxb, fxs, ncar);
+            timespec_get(&t3, TIME_UTC);
+#define TSUS(a) ((double)(a).tv_sec * 1e6 + (double)(a).tv_nsec * 1e-3)
+            tc += TSUS(t1) - TSUS(t0); tf += TSUS(t2) - TSUS(t1); te += TSUS(t3) - TSUS(t2);
+#undef TSUS
+            nsm += ncar;
+            if (nsm >= 44100L * 10) {
+                ts = (double)nsm / 44100.0;
+                printf("[mixtime] %% of a core over %.1f s: car voices %.3f, fx 0..606 %.3f, MW AI EE fx 607..670 %.3f\n",
+                       ts, tc / ts * 1e-4, tf / ts * 1e-4, te / ts * 1e-4);
+                tc = te = tf = 0.0; nsm = 0;
+            }
+        } else {
+            for (int v = 0; v < AUDIO_CARVOICES; v++) car_voice_mix(v, cars, cars_s, ncar);
+            for (int v = 0; v < AUDIO_FXVOICES; v++) fx_voice_mix(v, fxb, fxs, ncar);
+        }
+    }
+#else
     for (int v = 0; v < AUDIO_CARVOICES; v++) car_voice_mix(v, cars, cars_s, ncar);
     for (int v = 0; v < AUDIO_FXVOICES; v++) fx_voice_mix(v, fxb, fxs, ncar);
+#endif
     if (!g_lv_stereo) {                                                  /* Mono */
         memset(fxs, 0, sizeof(float) * (size_t)ncar);
         memset(cars_s, 0, sizeof(float) * (size_t)ncar);

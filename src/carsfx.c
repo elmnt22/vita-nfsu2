@@ -702,6 +702,19 @@ static float pos3d_pitch(const Pos3D *p, int idx)       /* 0x45e290 */
 }
 
 #include "xmix.inc"   /* the add-on cars' own MW / Carbon mixmaps (the EA NFSMixMap runtime) */
+/* sim only: per-part main-thread timers (OPENUG2_SND_TIMERS) and an input / output trace for A/B diffs
+   (OPENUG2_SND_TRACE=file); nothing on the Vita */
+#ifdef OPENUG2_SIM_PRE_H
+#include <time.h>
+enum { XT_ALL, XT_MD, XT_AIBASE, XT_CBMW, XT_XMAI, XT_EEMW, XT_EERUN, XT_EEALL, XT_AIFX, XT_TR, XT_PLAY, XT_XMPL, XT_PEE, XT_REST, XT_N };
+static double g_xt[XT_N]; static int g_xtn, g_xton = -1;
+static double g_aeop_t[64]; static long g_aeop_n[64];
+const char *audio_ab_report(void);   /* audio.c, sim only */
+static double xt_now(void) { struct timespec t; timespec_get(&t, TIME_UTC); return (double)t.tv_sec * 1e6 + (double)t.tv_nsec * 1e-3; }
+#define XT(i, ...) do { if (g_xton > 0) { double xt_t0 = xt_now(); __VA_ARGS__; g_xt[i] += xt_now() - xt_t0; } else { __VA_ARGS__; } } while (0)
+#else
+#define XT(i, ...) do { __VA_ARGS__; } while (0)
+#endif
 
 /* ---- ramps (0x459990 init, 0x46b100 step) ------------------------------- */
 
@@ -2799,7 +2812,9 @@ static void part_snd_update(const CarSfxListener *L, float ref)
    UpdateMixerOutputs 0x45f760) is a mixer input the port's mixmap does
    not decode (GAPS). ---- */
 enum { AE_CALL, AE_LOAD, AE_STORE, AE_SETB, AE_ADD, AE_MUL, AE_MIN, AE_MAX, AE_SUB };
-typedef struct { unsigned char k, op; short imm; int at; } AeIns;
+/* nst: the AE_STOREs right after this instruction (ae_tick writes eax to them without a dispatch each; set by
+   ae_decode); imm: AE_SETB's byte */
+typedef struct { unsigned char k, op, nst, imm; int at; } AeIns;
 #define AE_MAXINS 640
 #define AE_EE_PROG_MAXINS 1024   /* H5: an AeProg holding an MW CAR_xx_ENG_MB_EE patch (789) */
 /* one patch instance; the interpreter runs the one g_aep points at (g_sp
@@ -2832,7 +2847,19 @@ static unsigned short ae_h(const unsigned char *p) { unsigned short v; memcpy(&v
 static void ae_wh(unsigned char *p, unsigned short v) { memcpy(p, &v, 2); }
 static float ae_f(const unsigned char *p) { float v; memcpy(&v, p, 4); return v; }
 static void ae_wf(unsigned char *p, float v) { memcpy(p, &v, 4); }
-static int ae_round(float x) { return (int)lrintf(x); }   /* fistp, round to nearest */
+/* fistp, round to nearest (even). Below 2^22 in size the add / subtract of 1.5 x 2^23 rounds the same way in float
+   arithmetic (the sum's ulp is 1) without the lrintf library call (a soft routine on the Vita: ~800 calls a frame) */
+#ifdef OPENUG2_SIM_PRE_H
+static int g_ae_ref;   /* sim A/B (OPENUG2_SND_AB): the reference pass rounds with lrintf, as before */
+#endif
+static int ae_round(float x)
+{
+#ifdef OPENUG2_SIM_PRE_H
+    if (g_ae_ref) return (int)lrintf(x);
+#endif
+    if (x > -4194304.0f && x < 4194304.0f) return (int)((x + 12582912.0f) - 12582912.0f);
+    return (int)lrintf(x);
+}
 
 static unsigned ae_rand(void)                             /* iSNDrandom (GC 802dcf30) */
 {
@@ -2925,7 +2952,7 @@ static int ae_player(unsigned char *s, int at, float ref)
     return (signed char)s[0x10] < 0 ? 0 : r;
 }
 
-static int ae_op(int op, unsigned char *s, int at, float ref)
+static inline __attribute__((always_inline)) int ae_op(int op, unsigned char *s, int at, float ref)
 {
     switch (op) {
     case 0: { int r = ae_i(s + 0x10); ae_w(s + 0x10, 0); return r; }   /* ClassDestructor */
@@ -3151,7 +3178,16 @@ static int ae_decode(const unsigned char *d, long len, int code, AeIns *out, int
         }
         if (c[0] == 0x56) { pc++; continue; }                                     /* push esi */
         if (c[0] == 0x5e) { pc++; continue; }                                     /* pop esi */
-        if (c[0] == 0xc3) return n;                                               /* ret */
+        if (c[0] == 0xc3) {                                                       /* ret */
+            for (int h = 0; h < n; ) {   /* each run of stores rides on the instruction before it */
+                int r = 0;
+                while (h + 1 + r < n && r < 255 && out[h + 1 + r].k == AE_STORE) r++;
+                out[h].nst = (unsigned char)r;
+                for (int q = 1; q <= r; q++) out[h + q].nst = 0;
+                h += 1 + r;
+            }
+            return n;
+        }
         if (c[0] == 0x8b && c[1] == 0x74 && c[2] == 0x24) { pc += 4; continue; }  /* mov esi,[esp+8] */
         if (c[0] == 0xe8) { i->k = AE_CALL; i->op = (unsigned char)AE_D32(pc + 1); i->at = esi; n++; pc += 5; continue; }
         if ((c[0] == 0x83 || c[0] == 0x81) && (c[1] == 0xc6 || c[1] == 0xc4)) {   /* add esi / esp */
@@ -3193,8 +3229,16 @@ static int ae_ops_ok(const AeIns *ins, int nins, int size)
     return 1;
 }
 
-/* one 20 ms pass of the current instance's module code per tick */
-static void ae_tick(float dt, float ref)
+/* one 20 ms pass of the current instance's module code per tick (only op 4 sets dead; no op moves g_aep, the
+   instance memory or the program, so they are read once) */
+static void ae_tick_in(float dt, float ref);
+#ifdef OPENUG2_SIM_PRE_H
+/* sim A/B proof (OPENUG2_SND_AB=1): every tick runs the reference interpreter (the code before the speed-up,
+   verbatim, lrintf rounding) on a snapshot, then the new one on the same snapshot, and compares everything a
+   tick writes: the instance (AeCtx), its member memory, every fx voice (but `done`, the mixer's) and the
+   iSNDrandom state */
+static int g_ab = -1; static long g_ab_n, g_ab_bad, g_ab_bytes;
+static void ae_tick_ref(float dt, float ref)
 {
     g_sp.tick += dt;
     if (g_sp.tick > 0.2f) g_sp.tick = 0.2f;
@@ -3215,6 +3259,77 @@ static void ae_tick(float dt, float ref)
             case AE_MAX:   { int x = ae_i(b + i->at); if (!(eax > x)) eax = x; } break;
             }
         }
+    }
+}
+static void ae_tick_ab(float dt, float ref)
+{
+    static unsigned char *m0, *m1; static int mcap;
+    static AudioFxVoice f0[AUDIO_FXVOICES], f1[AUDIO_FXVOICES];
+    unsigned char c0[sizeof(AeCtx)], c1[sizeof(AeCtx)];
+    unsigned r0[6], r1[6];
+    AeCtx *c = g_aep;
+    int ms = c->mem && c->msize > 0 ? c->msize : 0;
+    if (ms > mcap) { free(m0); free(m1); m0 = (unsigned char *)malloc((size_t)ms); m1 = (unsigned char *)malloc((size_t)ms); mcap = ms; }
+    memcpy(c0, c, sizeof c0); if (ms) memcpy(m0, c->mem, (size_t)ms);
+    memcpy(f0, (const void *)g_fxvoice, sizeof f0); memcpy(r0, g_sp_rnd, sizeof r0);
+    g_ae_ref = 1; ae_tick_ref(dt, ref); g_ae_ref = 0;
+    memcpy(c1, c, sizeof c1); if (ms) memcpy(m1, c->mem, (size_t)ms);
+    memcpy(f1, (const void *)g_fxvoice, sizeof f1); memcpy(r1, g_sp_rnd, sizeof r1);
+    memcpy(c, c0, sizeof c0); if (ms) memcpy(c->mem, m0, (size_t)ms);
+    memcpy((void *)g_fxvoice, f0, sizeof f0); memcpy(g_sp_rnd, r0, sizeof r0);
+    ae_tick_in(dt, ref);
+    int bad = memcmp(c, c1, sizeof c1) != 0 || (ms && memcmp(c->mem, m1, (size_t)ms) != 0) || memcmp(g_sp_rnd, r1, sizeof r1) != 0;
+    memcpy(f0, (const void *)g_fxvoice, sizeof f0);
+    for (int v = 0; v < AUDIO_FXVOICES; v++) { f0[v].done = 0; f1[v].done = 0; }
+    bad |= memcmp(f0, f1, sizeof f0) != 0;
+    g_ab_n++; g_ab_bytes += ms; if (bad && g_ab_bad++ < 10) printf("ab: MISMATCH on the instance at voices %d (set %d)\n", c->vbase, c->set);
+}
+#endif
+static void ae_tick(float dt, float ref)
+{
+#ifdef OPENUG2_SIM_PRE_H
+    if (g_ab < 0) g_ab = getenv("OPENUG2_SND_AB") != NULL;
+    if (g_ab) { ae_tick_ab(dt, ref); return; }
+    if (g_xton > 1) { unsigned long long t0 = __builtin_ia32_rdtsc(); ae_tick_in(dt, ref); g_aeop_t[63] += (double)(__builtin_ia32_rdtsc() - t0); return; }
+#endif
+    ae_tick_in(dt, ref);
+}
+static void ae_tick_in(float dt, float ref)
+{
+    AeCtx *const c = g_aep;
+    c->tick += dt;
+    if (c->tick > 0.2f) c->tick = 0.2f;
+    const AeIns *const ins = c->ins, *const end = c->ins + (c->nins > 0 ? c->nins : 0);
+    for (; c->tick >= 0.02f && !c->dead; c->tick -= 0.02f) {
+        unsigned char *const b = c->mem + 0x18;
+        int eax = 0;
+        for (const AeIns *i = ins; i < end; i++) {
+            const int at = i->at;
+            switch (i->k) {
+            case AE_CALL:
+#ifdef OPENUG2_SIM_PRE_H
+                if (g_xton > 1) { unsigned long long t0 = __builtin_ia32_rdtsc(); eax = ae_op(i->op, b + at, at, ref); g_aeop_t[i->op & 63] += (double)(__builtin_ia32_rdtsc() - t0); g_aeop_n[i->op & 63]++; }
+                else
+#endif
+                eax = ae_op(i->op, b + at, at, ref);
+                if (c->dead) goto pass_end;
+                break;
+            case AE_LOAD:  eax = ae_i(b + at); break;
+            case AE_STORE: ae_w(b + at, eax); break;
+            case AE_SETB:  b[at] = (unsigned char)i->imm; break;
+            case AE_ADD:   eax += ae_i(b + at); break;
+            case AE_SUB:   eax = (int)((unsigned)eax - (unsigned)ae_i(b + at)); break;
+            case AE_MUL:   eax = (int)((unsigned)eax * (unsigned)ae_i(b + at)); break;
+            case AE_MIN:   { int x = ae_i(b + at); if (!(eax < x)) eax = x; } break;
+            case AE_MAX:   { int x = ae_i(b + at); if (!(eax > x)) eax = x; } break;
+            }
+            if (i->nst) {   /* the stores that follow it, in order (as their own instructions would) */
+                const AeIns *st = i + 1;
+                for (int q = i->nst; q; q--, st++) ae_w(b + st->at, eax);
+                i += i->nst;
+            }
+        }
+    pass_end:;
     }
 }
 
@@ -4610,6 +4725,17 @@ void carsfx_player_ee(const char *carname)
         for (int p = 0; p < g_sp.nply; p++) g_sp.ply[p] = ae_i(md + 0x18 + 4 * p) - 0x18;
         g_sp.ins = g_ee_ins[L];
         g_sp.nins = ae_decode(d, g_sp.flen, code, g_ee_ins[L], AE_EE_MAXINS);
+#ifdef OPENUG2_SIM_PRE_H
+        if (getenv("OPENUG2_SND_TIMERS")) {   /* sim: the program's instruction mix */
+            int hk[9] = { 0 }, ho[40] = { 0 };
+            for (int i = 0; i < g_sp.nins; i++) { hk[g_ee_ins[L][i].k]++; if (g_ee_ins[L][i].k == AE_CALL && g_ee_ins[L][i].op < 40) ho[g_ee_ins[L][i].op]++; }
+            printf("[eemix] %d: call %d load %d store %d setb %d add %d mul %d min %d max %d sub %d; ops:", L, hk[0], hk[1], hk[2], hk[3], hk[4], hk[5], hk[6], hk[7], hk[8]);
+            for (int o = 0; o < 40; o++) if (ho[o]) printf(" %d:%d", o, ho[o]);
+            printf("\n[eemix] seq:");
+            for (int i = 0; i < g_sp.nins; i++) printf(" %c%d", "CLSBAMnxs"[g_ee_ins[L][i].k], g_ee_ins[L][i].k == AE_CALL ? g_ee_ins[L][i].op : g_ee_ins[L][i].at);
+            printf("\n");
+        }
+#endif
         g_sp.ok = g_sp.nins > 0 && ae_ops_ok(g_ee_ins[L], g_sp.nins, size);
         int ns = audio_load_ee_bank(g_sp.set, d, g_sp.flen);
         /* the creation-time member data (both collections' fields) */
@@ -4756,7 +4882,19 @@ static void player_ee(float dt, const CarSfxListener *L, float ref)
 static int ai_ee_update(int k, AiSnd *a, const CarSfxCar *c, const CarSfxListener *L, int objvol, float dt, float ref)
 {
     int j = a->bank - 3;
-    const AcMwHyb *mh = j >= 0 && j < AUDIO_ADDON_AIBANKS && j < CARSFX_AI_MAX && g_aiadd_bank[j] ? addcar_mwhyb(g_aiadd_bank[j]) : NULL;
+    const AcMwHyb *mh = NULL;
+    if (j >= 0 && j < AUDIO_ADDON_AIBANKS && j < CARSFX_AI_MAX && g_aiadd_bank[j]) {   /* bank j's car, looked up once per name */
+        static char nm[CARSFX_AI_MAX][32]; static const AcMwHyb *hh[CARSFX_AI_MAX]; static int have[CARSFX_AI_MAX];
+        if (!have[j] || strcmp(nm[j], g_aiadd_bank[j])) {
+            hh[j] = addcar_mwhyb(g_aiadd_bank[j]);
+            have[j] = strlen(g_aiadd_bank[j]) < sizeof nm[j];
+            if (have[j]) snprintf(nm[j], sizeof nm[j], "%s", g_aiadd_bank[j]);
+        }
+#ifdef OPENUG2_SIM_PRE_H
+        else xm_ab_check(hh[j] == addcar_mwhyb(g_aiadd_bank[j]));
+#endif
+        mh = hh[j];
+    }
     AeCtx *w = &g_ai_ee[k];
     if (!mh || !g_ap_aiee[j].ok || !audio_aiee_ok(j)) { ai_inst_kill(w); return 0; }
     if (!ai_alive(w) || w->set != AFX_AIEE + j) {
@@ -4768,9 +4906,9 @@ static int ai_ee_update(int k, AiSnd *a, const CarSfxCar *c, const CarSfxListene
     unsigned char *m = AI_M(w);
     /* the engine controller: the car's own MW SFXCTL chain on its msim rpm / throttle (audio_mw_ai), else the port's AI model */
     float o[3], erpm = a->erpm, etrq = a->load; int ev = a->vol;
-    if (c->msim && audio_mw_ai(k, g_aiadd_bank[j], c->mpct, c->mthr, c->gear, c->gears + 1, c->speed * 2.237f, dt, o)) {
-        erpm = o[0]; etrq = o[1]; ev = (int)o[2];
-    }
+    int mwok = 0;
+    XT(XT_EEMW, mwok = c->msim && audio_mw_ai(k, g_aiadd_bank[j], c->mpct, c->mthr, c->gear, c->gears + 1, c->speed * 2.237f, dt, o));
+    if (mwok) { erpm = o[0]; etrq = o[1]; ev = (int)o[2]; }
     float sr = (erpm - 1000.0f) * ((mh->v.maxr - mh->v.minr) / 9000.0f) + mh->v.minr;
     /* xmix: its own MW map's AI engine object (state 3 OBJ 0): volume slot 1, azimuth slot 0, pitch slot 4 */
     const XmInst *xa = g_xai[k].s && g_xai_game[k] == 0 ? &g_xai[k] : NULL;
@@ -4783,7 +4921,7 @@ static int ai_ee_update(int k, AiSnd *a, const CarSfxCar *c, const CarSfxListene
     am(m, 15, xa ? xm_az(xa, 0, 0) : (int)mix_objaz(2, 0x40020000u, 0, L->mode, a->p3.az), 0, 0xffff);   /* AZIMUTH */
     am(m, 16, pof, -0x3fff, 0x3fff);                    /* PITCH_OFFSET */
     am(m, 17, 150, 0, 0x7fff);                          /* ROTATION */
-    ai_inst_run(w, dt, ref);
+    XT(XT_EERUN, ai_inst_run(w, dt, ref));
 #ifdef OPENUG2_SIM_PRE_H
     static float lg[CARSFX_AI_MAX];
     if ((lg[k] += dt) >= 1.0f) {
@@ -4795,12 +4933,50 @@ static int ai_ee_update(int k, AiSnd *a, const CarSfxCar *c, const CarSfxListene
     return 1;
 }
 
+#ifdef OPENUG2_SIM_PRE_H
+/* sim A/B trace: per frame the FNV-1a of what the sound code hands on (the fx voices' and car voices' parameters,
+   the AI / player EE instances' member memory = the patches' inputs and state, the xmix outputs) */
+static unsigned th(unsigned h, const void *p, size_t n) { const unsigned char *b = (const unsigned char *)p; while (n--) { h ^= *b++; h *= 16777619u; } return h; }
+static void snd_trace(int nai, float dt)
+{
+    static FILE *f; static int init, fr;
+    if (!init) { init = 1; const char *e = getenv("OPENUG2_SND_TRACE"); if (e) f = fopen(e, "w"); }
+    if (!f) return;
+    fr++;
+    if (nai <= 0) return;
+    unsigned hf = 2166136261u, hc = 2166136261u, he = 2166136261u, hp = 2166136261u, hx = 2166136261u;
+    for (int v = 0; v < AUDIO_FXVOICES; v++) {
+        const AudioFxVoice *x = &g_fxvoice[v];
+        int on = x->on, set = x->set, clip = x->clip, loop = x->loop; unsigned trig = x->trig;
+        float dl = x->delay, g = x->gain, pi = x->pitch, pa = x->pan;
+        if (!on) continue;
+        hf = th(hf, &v, 4); hf = th(hf, &set, 4); hf = th(hf, &clip, 4); hf = th(hf, &loop, 4); hf = th(hf, &trig, 4);
+        hf = th(hf, &dl, 4); hf = th(hf, &g, 4); hf = th(hf, &pi, 4); hf = th(hf, &pa, 4);
+    }
+    for (int v = 0; v < CARSFX_AI_MAX; v++) {
+        const AudioCarVoice *x = &g_carvoice[v];
+        float a[17] = { (float)x->on, (float)x->bank, x->rpm, x->load, x->gain, x->pitch, x->cutoff, x->pan,
+                        x->rs, x->thr, (float)x->ns, x->xg[0], x->xg[1], x->xpan[0], x->xpan[1], x->xlpf[0], x->xpm };
+        hc = th(hc, a, sizeof a); { float l1 = x->xlpf[1]; hc = th(hc, &l1, 4); }
+    }
+    for (int k = 0; k < CARSFX_AI_MAX; k++) if (ai_alive(&g_ai_ee[k])) he = th(he, g_ai_ee[k].mem, (size_t)g_ai_ee[k].msize);
+    for (int k = 0; k < 2; k++) if (g_ee_ctx[k].ok && g_ee_ctx[k].mem) hp = th(hp, g_ee_ctx[k].mem, (size_t)g_ee_ctx[k].msize);
+    if (g_xpl.s) hx = th(hx, g_xpl.out, sizeof g_xpl.out);
+    for (int k = 0; k < CARSFX_AI_MAX; k++) if (g_xai[k].s) hx = th(hx, g_xai[k].out, sizeof g_xai[k].out);
+    fprintf(f, "%d fx %08x car %08x aiee %08x pee %08x xmix %08x dt %.5f\n", fr, hf, hc, he, hp, hx, dt);
+    if ((fr & 63) == 0) fflush(f);
+}
+#endif
 void carsfx_update(float dt, const CarSfxListener *L, const CarSfxCar *ai, int nai,
                    const CarSfxCar *tr, int ntr)
 {
     if (dt <= 0) return;
+#ifdef OPENUG2_SIM_PRE_H
+    if (g_xton < 0) g_xton = getenv("OPENUG2_SND_TIMERS") ? atoi(getenv("OPENUG2_SND_TIMERS")) : 0;
+    double xt_all = g_xton > 0 ? xt_now() : 0.0;
+#endif
     g_fxtime += dt;
-    md_update(L, dt);                                   /* the mixmap's events, ctls and channel sums */
+    XT(XT_MD, md_update(L, dt));                        /* the mixmap's events, ctls and channel sums */
     float ref = player_ref();
     g_co_cam[0] = L->cam[0]; g_co_cam[1] = L->cam[1]; g_co_cam[2] = L->cam_z;
     if (!L->coll && g_co_live) co_reset();
@@ -4817,6 +4993,9 @@ void carsfx_update(float dt, const CarSfxListener *L, const CarSfxCar *ai, int n
             continue;
         }
         const CarSfxCar *c = &ai[k];
+#ifdef OPENUG2_SIM_PRE_H
+        double xt_b = g_xton > 0 ? xt_now() : 0.0;
+#endif
         a->time += dt;
         aiphys_update(a, c, L, dt);
         sh_update(a, dt);
@@ -4849,13 +5028,18 @@ void carsfx_update(float dt, const CarSfxListener *L, const CarSfxCar *ai, int n
            clamped 0..0x10000 (0x461270; the object's vtable starts at
            0x78aee0, so 0x461490 at 0x78af3c is vt+0x5c, not the azimuth) */
         v->pan = az_pan(mix_objaz(2, 0x40020000u, 0, L->mode, a->p3.az));
+#ifdef OPENUG2_SIM_PRE_H
+        if (g_xton > 0) g_xt[XT_AIBASE] += xt_now() - xt_b;
+#endif
         {   /* xmix: an add-on opponent's own map (state 3); a Carbon one's 4-voice Ginsu inputs */
             const char *car = a->bank >= 3 && a->bank - 3 < CARSFX_AI_MAX ? g_aiadd_bank[a->bank - 3] : NULL;   /* its own bank's car */
             float prpm = a->erpm, o3[3]; int acc = a->load > 30.0f, ns = 0;
             int cb = car && xm_game_of(car) == 1 && audio_cbai_gin(a->bank);
-            if (cb && c->msim && audio_mw_ai(k, car, c->mpct, c->mthr, c->gear, c->gears + 1, c->speed * 2.237f, dt, o3))
-                audio_mw_ai_state(k, &prpm, &acc, &ns);
-            const XmInst *xa = car ? xm_ai(k, car, c, prpm, acc, L, dt) : NULL;
+            int cbok = 0;
+            XT(XT_CBMW, cbok = cb && c->msim && audio_mw_ai(k, car, c->mpct, c->mthr, c->gear, c->gears + 1, c->speed * 2.237f, dt, o3));
+            if (cbok) audio_mw_ai_state(k, &prpm, &acc, &ns);
+            const XmInst *xa = NULL;
+            XT(XT_XMAI, xa = car ? xm_ai(k, car, c, prpm, acc, L, dt) : NULL);
             if (cb) {
                 v->rs = c->msim ? 1000.0f + 9000.0f * (c->mpct < 0 ? 0 : c->mpct > 1 ? 1 : c->mpct) : a->erpm;
                 v->thr = c->msim ? c->mthr : a->load; v->ns = ns;
@@ -4870,14 +5054,17 @@ void carsfx_update(float dt, const CarSfxListener *L, const CarSfxCar *ai, int n
                 }
             }
         }
-        v->on = !ai_ee_update(k, a, c, L, objvol, dt, ref);   /* H5: an MW add-on car plays its EE patch instead */
+        XT(XT_EEALL, v->on = !ai_ee_update(k, a, c, L, objvol, dt, ref));   /* H5: an MW add-on car plays its EE patch instead */
         AiFx *x = &g_aifx[k];
         if (!x->init) { x->init = 1; x->t_on = c->turbo && x->t_set >= 0; }
 #ifdef OPENUG2_SIM_PRE_H
         if (getenv("OPENUG2_AI_FX_TEST")) x->t_on = x->t_set >= 0;   /* sim test aid: every AI car turbo */
 #endif
-        ai_fx_update(k, a, x, c, L, dt, ref);
+        XT(XT_AIFX, ai_fx_update(k, a, x, c, L, dt, ref));
     }
+#ifdef OPENUG2_SIM_PRE_H
+    double xt_tr = g_xton > 0 ? xt_now() : 0.0;
+#endif
     /* traffic: a slot for a car within 70 m of the player's car (0x463e30) */
     for (int i = 0; i < CARSFX_TR_MAX; i++) {
         TrSlot *t = &g_trs[i];
@@ -4917,6 +5104,10 @@ void carsfx_update(float dt, const CarSfxListener *L, const CarSfxCar *ai, int n
         v->on = 1;
         tr_fx_update(i, &g_trfx[i], &t->p3, &tr[t->car], L, dt, ref);
     }
+#ifdef OPENUG2_SIM_PRE_H
+    if (g_xton > 0) g_xt[XT_TR] += xt_now() - xt_tr;
+    double xt_pl = g_xton > 0 ? xt_now() : 0.0;
+#endif
     if (g_co_live) co_update(dt, L, ref);
     player_turbo(dt, L, ref);
     player_road(dt, L, ref);
@@ -4926,7 +5117,10 @@ void carsfx_update(float dt, const CarSfxListener *L, const CarSfxCar *ai, int n
     player_sputter(dt, L, ref);
     {   float dx = L->cam[0] - L->car[0], dy = L->cam[1] - L->car[1];   /* the MW sound chain's distance filter */
         g_engine.mw_dist = sqrtf(dx * dx + dy * dy); }
-    xm_player(g_ee_car[0] ? g_ee_car : NULL, L, dt);   /* xmix: the player's add-on car's own map (state 2) */
+#ifdef OPENUG2_SIM_PRE_H
+    if (g_xton > 0) g_xt[XT_PLAY] += xt_now() - xt_pl;
+#endif
+    XT(XT_XMPL, xm_player(g_ee_car[0] ? g_ee_car : NULL, L, dt));   /* xmix: the player's add-on car's own map (state 2) */
     if (g_xpl.s) {   /* its Ginsu voices: MW Engine slot 2 / pitch 4 / low pass 5; Carbon slots 2, 5 / 7 / 8, 9 */
         const XmInst *x = &g_xpl;
         int cb = g_xpl_game == 1;
@@ -4934,10 +5128,38 @@ void carsfx_update(float dt, const CarSfxListener *L, const CarSfxCar *ai, int n
         float lp[2] = { (float)xm_vol(x, 2, cb ? 8 : 5), cb ? (float)xm_vol(x, 2, 9) : 25000.0f };
         audio_addon_dmix(gn, lp, xm_pmul((int)(short)x->out[2][cb ? 7 : 4]));
     } else audio_addon_dmix(NULL, NULL, 1.0f);
-    player_ee(dt, L, ref);
+    XT(XT_PEE, player_ee(dt, L, ref));
+#ifdef OPENUG2_SIM_PRE_H
+    double xt_re = g_xton > 0 ? xt_now() : 0.0;
+#endif
     player_swtn(dt, L, ref);
     player_weather(dt, L, ref);   /* CARSFX_Rain, CARSFX_WindWeather */
     player_planes(dt, L, ref);    /* CSTATEMGR_Planes, SFXObj_Plane */
     player_emitters(dt, L, ref);  /* CSTATEMGR_Trains / SFXObj_Train, CSTATEMGR_Enviro / SFXObj_Fountain */
     player_driveby(dt, L, ref);   /* CARSFX_DriveBy */
+#ifdef OPENUG2_SIM_PRE_H
+    if (g_xton > 0) {
+        g_xt[XT_REST] += xt_now() - xt_re;
+        g_xt[XT_ALL] += xt_now() - xt_all;
+        if (nai > 0 && ++g_xtn >= 600) {
+            static const char *nm[XT_N] = { "all", "ug2map", "ai base", "cb ai ctl", "xmix ai", "mw ai ctl", "mw ai ee run", "mw ai ee all",
+                                            "ai fx", "traffic", "player fx", "xmix player", "player ee", "rest" };
+            printf("[sndtime] us/frame over %d frames:", g_xtn);
+            for (int i = 0; i < XT_N; i++) printf(" %s %.1f%s", nm[i], g_xt[i] / g_xtn, i + 1 < XT_N ? "," : "\n");
+            if (g_xton > 1) {
+                printf("[aeops] kcycles/frame (calls/frame), ticks %.1f kcycles/frame:", g_aeop_t[63] / 600e3);
+                for (int o = 0; o < 63; o++) if (g_aeop_n[o]) printf(" op%d %.2f (%.0f)", o, g_aeop_t[o] / 600e3, (double)g_aeop_n[o] / 600.0);
+                printf("\n");
+                memset(g_aeop_t, 0, sizeof g_aeop_t); memset(g_aeop_n, 0, sizeof g_aeop_n);
+            }
+            memset(g_xt, 0, sizeof g_xt); g_xtn = 0;
+        }
+    }
+    snd_trace(nai, dt);
+    if (g_ab > 0) {
+        static int abf;
+        if (++abf >= 600) { abf = 0; printf("ab: %ld interpreter ticks compared (%ld KB of member memory), %ld differ; %s; name caches: %ld hits checked, %ld differ\n",
+                                             g_ab_n, g_ab_bytes / 1024, g_ab_bad, audio_ab_report(), g_lk_n, g_lk_bad); }
+    }
+#endif
 }
