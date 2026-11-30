@@ -43,6 +43,10 @@ void      vu_Disable(GLenum cap);
 GLboolean vu_IsEnabled(GLenum cap);
 void      vu_ColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a);
 void      vu_GetBooleanv(GLenum pname, GLboolean *out);
+/* glow / HUD draws without the discard (key 31) need these states */
+void      vu_DepthMask(GLboolean m);
+void      vu_BlendFunc(GLenum s, GLenum d);
+void      vu_BlendFuncSeparate(GLenum sr, GLenum dr, GLenum sa, GLenum da);
 void      vita_set_dof(int on);
 #endif
 #ifdef __cplusplus
@@ -78,6 +82,9 @@ static inline void vu_glDrawArrays(GLenum m, GLint f, GLsizei c) { vu_select(); 
 #undef glIsEnabled
 #undef glColorMask
 #undef glGetBooleanv
+#undef glDepthMask
+#undef glBlendFunc
+#undef glBlendFuncSeparate
 #undef glLinkProgram
 #define glUniform1f        vu_glUniform1f
 #define glUniform1i        vu_glUniform1i
@@ -96,6 +103,9 @@ static inline void vu_glDrawArrays(GLenum m, GLint f, GLsizei c) { vu_select(); 
 #define glIsEnabled        vu_IsEnabled
 #define glColorMask        vu_ColorMask
 #define glGetBooleanv      vu_GetBooleanv
+#define glDepthMask        vu_DepthMask
+#define glBlendFunc        vu_BlendFunc
+#define glBlendFuncSeparate vu_BlendFuncSeparate
 #endif
 
 #endif

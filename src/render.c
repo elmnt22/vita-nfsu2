@@ -3,6 +3,7 @@
  * (nfsu2.h) is untouched ground truth. */
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include <math.h>
 #include <limits.h>
 #include <assert.h>
@@ -179,11 +180,12 @@ static const char *VS =
     GLSL_VS_HEADER
     "attribute vec3 aPos; attribute vec2 aUV; attribute vec3 aNor; attribute vec4 aColor;\n"
     "uniform mat4 uMVP; uniform mat4 uModel; varying vec2 vUV; varying vec3 vN; varying float vDepth;\n"
-    "varying vec3 vPos; varying vec4 vColor;\n"
+    "varying vec3 vPos; varying vec4 vColor; uniform vec4 uUFlip;\n"
     /* clip.w == view-space depth under a perspective projection, for world
        (P*V) and car (P*V*M) alike — no view matrix or extra uniforms needed.
-       NDC-drawn HUD quads have w==1, so fog leaves them alone. */
-    "void main(){ vUV=aUV; vN=(uModel*vec4(aNor,0.0)).xyz;\n"
+       NDC-drawn HUD quads have w==1, so fog leaves them alone.
+       uUFlip (k, on): on = 1 mirrors U to k - u (RProg.uUFlip), 0 leaves it. */
+    "void main(){ vUV=vec2(aUV.x+uUFlip.y*(uUFlip.x-2.0*aUV.x),aUV.y); vN=(uModel*vec4(aNor,0.0)).xyz;\n"
     "  vPos=(uModel*vec4(aPos,1.0)).xyz; vColor=aColor;\n"
     "  gl_Position=uMVP*vec4(aPos,1.0); vDepth=gl_Position.w; }\n";
 
@@ -235,8 +237,8 @@ static const char *FS_CAR_HEAD =
     "  uv=uv*(0.5*62.0/64.0)+0.5;\n"
     "  return vec2((fcol+uv.x)*(1.0/3.0),(frow+uv.y)*0.5); }\n"
     "void main(){\n"
-    "  float fd=vDepth*uFogDensity; float fog=clamp(1.0-fd+uFogK,uFogFloor,1.0);\n"
-    "  vec4 t=texture2D(uTex,vUV);\n";
+    "  float fd=vDepth*uFogDensity; float fog=clamp(1.0-fd+uFogK,uFogFloor,1.0);\n";
+static const char *FS_CAR_FETCH = "  vec4 t=texture2D(uTex,vUV);\n";
 static const char *FS_CAR_TAIL =
     "  vec4 tex=uUseTex>0.5?(uDecal>0.5?vec4(mix(uColor,t.rgb,t.a),1.0):t):vec4(uColor,1.0);\n"
     "  if(uVColor>1.5) tex.rgb*=vColor.rgb;\n"
@@ -248,6 +250,18 @@ static const char *FS_CAR_TAIL =
     /* a textured lamp glows where its art is bright (the bulbs), not over the whole housing */
     "  if(dot(uEmissive,uEmissive)>0.0) c+=uEmissive*(0.55+0.45*vR.w)*(uUseTex>0.5?clamp(2.0*dot(t.rgb,vec3(0.299,0.587,0.114)),0.0,1.0):1.0);\n"
     "  float a=uTextureAlpha>0.5?r1.a*uAlpha:uAlpha;\n"
+    "  gl_FragColor=vec4(mix(uFogColor,c,fog)," DOF_ALPHA("a") ");\n}\n";
+
+/* car.fx without the per-pixel selects (keys 26 / 27): the draws with no
+   decal, no rim tint, no emissive and no vertex-colour multiply (uVColor <=
+   1.5), picked in vu_select. 26 = textured, 27 = flat paint colour (no
+   texture fetch: untextured parts never read t). uTextureAlpha is 0 or 1. */
+static const char *FS_CAR_PLAIN_TAIL =
+    "  vec3 env=texture2D(uEnvTex,cubeuv(vR.xyz)).rgb;\n"
+    "  vec3 r0=clamp(2.0*env*(uCEnvMin+uCEnvRange*vS.a)+vS.rgb,0.0,1.0);\n"
+    "  vec4 r1=clamp(2.0*tex*vD,0.0,1.0);\n"
+    "  vec3 c=clamp(r1.rgb+2.0*r0*r1.a,0.0,1.0);\n"
+    "  float a=uAlpha*mix(1.0,r1.a,uTextureAlpha);\n"
     "  gl_FragColor=vec4(mix(uFogColor,c,fog)," DOF_ALPHA("a") ");\n}\n";
 
 static const char *FS =
@@ -905,7 +919,8 @@ static const char *VS_WORLD_LITE =
     "uniform mat4 uMVP; uniform mat4 uModel;\n"
     "uniform float uVColor, uAmbient, uDiffuse; uniform vec3 uLight;\n"
     "varying vec2 vUV; varying float vDepth; varying vec3 vLit;\n"
-    "void main(){ vUV=aUV;\n"
+    "uniform vec4 uUFlip;\n"   /* RProg.uUFlip */
+    "void main(){ vUV=vec2(aUV.x+uUFlip.y*(uUFlip.x-2.0*aUV.x),aUV.y);\n"
     "  vec3 N=normalize((uModel*vec4(aNor,0.0)).xyz);\n"
     "  float nl=max(dot(N,normalize(uLight)),0.0);\n"
     "  vec3 l=vec3((uAmbient+uDiffuse*nl)*1.35);\n"
@@ -936,7 +951,8 @@ static const char *VS_WORLD_REFL =
     "attribute vec3 aPos; attribute vec2 aUV; attribute vec3 aNor; attribute vec4 aColor;\n"
     "uniform mat4 uMVP; uniform mat4 uModel; varying vec2 vUV; varying vec3 vN; varying float vDepth;\n"
     "varying vec4 vColor; varying vec3 vRefl;\n"
-    "void main(){ vUV=aUV; vN=(uModel*vec4(aNor,0.0)).xyz; vColor=aColor;\n"
+    "uniform vec4 uUFlip;\n"   /* RProg.uUFlip */
+    "void main(){ vUV=vec2(aUV.x+uUFlip.y*(uUFlip.x-2.0*aUV.x),aUV.y); vN=(uModel*vec4(aNor,0.0)).xyz; vColor=aColor;\n"
     "  gl_Position=uMVP*vec4(aPos,1.0); vDepth=gl_Position.w;\n"
     "  vRefl=vec3(gl_Position.x+gl_Position.w, gl_Position.y+gl_Position.w, 2.0*gl_Position.w); }\n";
 static const char *FS_WORLD_LITE_REFLECT =
@@ -983,7 +999,8 @@ static const char *VS_WORLD_FAST =
     "attribute vec3 aPos; attribute vec2 aUV; attribute vec4 aColor;\n"
     "uniform mat4 uMVP; uniform float uFogDensity, uFogK, uFogFloor;\n"
     "varying vec2 vUV; varying vec3 vCol; varying vec2 vFog;\n"
-    "void main(){ vUV=aUV; vCol=aColor.rgb*2.0;\n"
+    "uniform vec4 uUFlip;\n"   /* RProg.uUFlip */
+    "void main(){ vUV=vec2(aUV.x+uUFlip.y*(uUFlip.x-2.0*aUV.x),aUV.y); vCol=aColor.rgb*2.0;\n"
     "  gl_Position=uMVP*vec4(aPos,1.0);\n"
     "  vFog=vec2(clamp(1.0-gl_Position.w*uFogDensity+uFogK,uFogFloor,1.0),\n"
     "            clamp(gl_Position.w*0.0009765625,0.0,1.0)); }\n";   /* y: DOF depth */
@@ -997,6 +1014,67 @@ static const char *FS_WORLD_FAST =
     "  vec4 t=texture2D(uTex,vUV);\n"
     "  vec3 lit=clamp(t.rgb*vCol,0.0,1.0);\n"
     "  gl_FragColor=vec4(mix(uFogColor,lit,vFog.x),mix(uAlpha*mix(1.0,t.a,uTextureAlpha),vFog.y,uDofW));\n"
+    "}\n";
+
+/* Wet road fast path (variant key 25): key 20's worldreflect maths for the
+   textured case every wet road draw takes (uUseTex 1), laid out like key 24:
+   fog per vertex, no uniform selects, uTextureAlpha (0 or 1) as a mix. Key 20
+   always lights with 2 * vertex colour, so only uUseTex picks it. */
+static const char *VS_WORLD_REFL_FAST =
+    GLSL_VS_HEADER
+    "attribute vec3 aPos; attribute vec2 aUV; attribute vec4 aColor;\n"
+    "uniform mat4 uMVP; uniform float uFogDensity, uFogK, uFogFloor;\n"
+    "varying vec2 vUV; varying vec4 vCol; varying vec2 vFog; varying vec3 vRefl;\n"
+    "uniform vec4 uUFlip;\n"   /* RProg.uUFlip */
+    "void main(){ vUV=vec2(aUV.x+uUFlip.y*(uUFlip.x-2.0*aUV.x),aUV.y); vCol=vec4(aColor.rgb*2.0,aColor.a);\n"
+    "  gl_Position=uMVP*vec4(aPos,1.0);\n"
+    "  vFog=vec2(clamp(1.0-gl_Position.w*uFogDensity+uFogK,uFogFloor,1.0),\n"
+    "            clamp(gl_Position.w*0.0009765625,0.0,1.0));\n"
+    "  vRefl=vec3(gl_Position.x+gl_Position.w, gl_Position.y+gl_Position.w, 2.0*gl_Position.w); }\n";
+static const char *FS_WORLD_REFL_FAST =
+    GLSL_HEADER
+    "varying vec2 vUV; varying vec4 vCol; varying vec2 vFog; varying vec3 vRefl;\n"
+    "uniform sampler2D uTex; uniform sampler2D uReflTex;\n"
+    "uniform float uAlpha, uTextureAlpha, uDofW;\n"
+    "uniform vec3 uFogColor;\n"
+    "void main(){\n"
+    "  vec4 t=texture2D(uTex,vUV);\n"
+    "  vec3 lit=clamp(t.rgb*vCol.rgb+texture2DProj(uReflTex,vRefl).rgb*(t.a*vCol.a),0.0,1.0);\n"
+    "  gl_FragColor=vec4(mix(uFogColor,lit,vFog.x),mix(uAlpha*mix(1.0,t.a,uTextureAlpha),vFog.y,uDofW));\n"
+    "}\n";
+/* Keys 28-30: keys 24, 25 and 23 for draws with blending off. The scene's
+   alpha is read only by the DOF composite (as depth, uDofW 1) and the opt-in
+   vtlift.txt; no blend reads the destination alpha. These write the DOF
+   depth always: the same pixels on DOF frames, an unread alpha otherwise,
+   and the alpha arithmetic leaves the pixel. noalphafast.txt: off. */
+static const char *FS_WORLD_FAST_OPQ =
+    GLSL_HEADER
+    "varying vec2 vUV; varying vec3 vCol; varying vec2 vFog;\n"
+    "uniform sampler2D uTex;\n"
+    "uniform vec3 uFogColor;\n"
+    "void main(){\n"
+    "  vec3 lit=clamp(texture2D(uTex,vUV).rgb*vCol,0.0,1.0);\n"
+    "  gl_FragColor=vec4(mix(uFogColor,lit,vFog.x),vFog.y);\n"
+    "}\n";
+static const char *FS_WORLD_REFL_FAST_OPQ =
+    GLSL_HEADER
+    "varying vec2 vUV; varying vec4 vCol; varying vec2 vFog; varying vec3 vRefl;\n"
+    "uniform sampler2D uTex; uniform sampler2D uReflTex;\n"
+    "uniform vec3 uFogColor;\n"
+    "void main(){\n"
+    "  vec4 t=texture2D(uTex,vUV);\n"
+    "  vec3 lit=clamp(t.rgb*vCol.rgb+texture2DProj(uReflTex,vRefl).rgb*(t.a*vCol.a),0.0,1.0);\n"
+    "  gl_FragColor=vec4(mix(uFogColor,lit,vFog.x),vFog.y);\n"
+    "}\n";
+static const char *FS_SKY_OPAQUE_OPQ =
+    GLSL_HEADER
+    "varying vec2 vUV; varying float vDepth;\n"
+    "uniform sampler2D uTex;\n"
+    "uniform float uFogDensity, uFogK, uFogFloor;\n"
+    "uniform vec3 uColor, uFogColor;\n"
+    "void main(){\n"
+    "  float fog=clamp(1.0-vDepth*uFogDensity+uFogK,uFogFloor,1.0);\n"
+    "  gl_FragColor=vec4(mix(uFogColor,texture2D(uTex,vUV).rgb*uColor,fog),clamp(vDepth*0.0009765625,0.0,1.0));\n"
     "}\n";
 
 /* Specialised variants of the main fragment program (PS Vita). The main FS
@@ -1020,7 +1098,7 @@ static const char *const g_variant_names[] = {
     "uAlphaTest", "uTextureAlpha", "uEmissiveTex", "uFresnel", "uClearcoat", "uFogK", "uFogFloor",
     "uCarFx", "uSH0", "uSH1", "uSH2", "uSH3", "uSH4", "uSH5", "uSH6", "uSH7", "uSH8", "uSH9",
     "uCDiffMin", "uCDiffRange", "uCSpecMin", "uCSpecRange", "uCPow", "uCEnvMin", "uCEnvRange",
-    "uDofW" };
+    "uDofW", "uUFlip" };
 
 static void variant_fs(int key, char *s, size_t cap) {
     int cut = key >= 10 && key < 18, bits = cut ? key - 10 : key;
@@ -1040,6 +1118,13 @@ static void variant_fs(int key, char *s, size_t cap) {
         VADD("  vec4 t=texture2D(uTex,vUV);\n"
              "  float a=t.a*uAlpha; if(a<0.02) discard;\n"
              "  gl_FragColor=vec4(mix(uFogColor,t.rgb*uColor,fog)," DOF_ALPHA("a") ");\n}\n");
+    } else if (key == 31) {
+        /* key 8 without the discard (perf review D 10), for blended draws
+           that write no depth and whose blend keeps the destination at zero
+           output (vu_shim.inc): the clear texels output zero, same pixels */
+        VADD("  vec4 t=texture2D(uTex,vUV);\n"
+             "  float a=t.a*uAlpha; float k=step(0.02,a);\n"
+             "  gl_FragColor=vec4(mix(uFogColor,t.rgb*uColor,fog)*k,a*k);\n}\n");
     } else if (key == 9) {
         VADD("  float a=uAlpha;\n"
              "  if(uSoft>0.5){\n"
@@ -1088,27 +1173,43 @@ static void variant_fs(int key, char *s, size_t cap) {
 static void render_main_variants(void) {
     Uint64 t0 = SDL_GetPerformanceCounter();
     int made = 0;
-    for (int key = 0; key < 25; key++) {
+    for (int key = 0; key < 32; key++) {
         static char fs[4096];
-        if (key == 23 || key == 24) {   /* sky dome, world.fx fast path */
+        if ((key >= 23 && key <= 25) || (key >= 28 && key <= 30)) {   /* sky dome, world.fx / wet road fast paths; 28-30 without alpha */
             GLuint p = key == 23 ? program_cached(VS, FS_SKY_OPAQUE)
-                                 : program_cached(VS_WORLD_FAST, FS_WORLD_FAST);
+                     : key == 24 ? program_cached(VS_WORLD_FAST, FS_WORLD_FAST)
+                     : key == 25 ? program_cached(VS_WORLD_REFL_FAST, FS_WORLD_REFL_FAST)
+                     : key == 28 ? program_cached(VS_WORLD_FAST, FS_WORLD_FAST_OPQ)
+                     : key == 29 ? program_cached(VS_WORLD_REFL_FAST, FS_WORLD_REFL_FAST_OPQ)
+                                 : program_cached(VS, FS_SKY_OPAQUE_OPQ);
             GLint ok = 0; glGetProgramiv(p, GL_LINK_STATUS, &ok);
             if (!ok) { printf("shader variant %d: link failed, stays on the main program\n", key); continue; }
+            if (key == 25 || key == 29) {   /* the reflection's own sampler unit, set once */
+                GLint cur = 0; glGetIntegerv(GL_CURRENT_PROGRAM, &cur);
+                glUseProgram(p);
+                glUniform1i(glGetUniformLocation(p, "uReflTex"), RENDER_REFL_UNIT);
+                glUniform1i(glGetUniformLocation(p, "uTex"), 0);
+                glUseProgram((GLuint)cur);
+            }
             vita_add_variant(p, key, g_variant_names, (int)(sizeof g_variant_names / sizeof *g_variant_names));
             made++;
             continue;
         }
-        if (key >= 21)   /* car.fx; 22 keeps the alpha-test discard (cut-out rims) */
+        int is_car = key >= 21 && key <= 27;   /* 31: glow / HUD without the discard */
+        if (key == 26 || key == 27)   /* car.fx without per-pixel selects */
             snprintf(fs, sizeof fs, "%s%s%s", FS_CAR_HEAD,
+                     key == 26 ? "  vec4 t=texture2D(uTex,vUV); vec4 tex=t;\n" : "  vec4 tex=vec4(uColor,1.0);\n",
+                     FS_CAR_PLAIN_TAIL);
+        else if (is_car)   /* car.fx; 22 keeps the alpha-test discard (cut-out rims) */
+            snprintf(fs, sizeof fs, "%s%s%s%s", FS_CAR_HEAD, FS_CAR_FETCH,
                      key == 22 ? "  if(t.a<0.5) discard;\n" : "", FS_CAR_TAIL);
         else if (key == 18) snprintf(fs, sizeof fs, "%s", FS_WORLD_LITE_OPAQUE);
         else if (key == 19) snprintf(fs, sizeof fs, "%s", FS_WORLD_LITE_CUTOUT);
         else if (key == 20) snprintf(fs, sizeof fs, "%s", FS_WORLD_LITE_REFLECT);
         else variant_fs(key, fs, sizeof fs);
-        GLuint p = program_cached(key >= 21 ? VS_CAR : key == 19 ? VS_WORLD_LITE
+        GLuint p = program_cached(is_car ? VS_CAR : key == 19 ? VS_WORLD_LITE
                                   : key == 20 ? VS_WORLD_REFL : VS, fs);
-        if (key >= 21) {   /* the env atlas' sampler unit, set once */
+        if (is_car) {   /* the env atlas' sampler unit, set once */
             GLint cur = 0; glGetIntegerv(GL_CURRENT_PROGRAM, &cur);
             glUseProgram(p);
             glUniform1i(glGetUniformLocation(p, "uEnvTex"), RENDER_ENV_UNIT);
@@ -1127,7 +1228,7 @@ static void render_main_variants(void) {
         vita_add_variant(p, key, g_variant_names, (int)(sizeof g_variant_names / sizeof *g_variant_names));
         made++;
     }
-    printf("shader variants: %d of 25 built in %.0f ms\n", made,
+    printf("shader variants: %d of 31 built in %.0f ms\n", made,
            (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)SDL_GetPerformanceFrequency());
 }
 
@@ -1193,6 +1294,7 @@ RProg render_program(void) {
     r.uVista      = glGetUniformLocation(r.prog, "uVista");
     r.uAlphaTest  = glGetUniformLocation(r.prog, "uAlphaTest");
     r.uTextureAlpha = glGetUniformLocation(r.prog, "uTextureAlpha");
+    r.uUFlip = glGetUniformLocation(r.prog, "uUFlip");
     r.uEmissiveTex = glGetUniformLocation(r.prog, "uEmissiveTex");
     r.uFogColor   = glGetUniformLocation(r.prog, "uFogColor");
     r.uFogDensity = glGetUniformLocation(r.prog, "uFogDensity");
@@ -2653,11 +2755,14 @@ void render_prev_mask(const float r[4]) {
 }
 int render_prev_valid(void) { return g_prev.valid; }
 /* render_scene_end: last frame's picture at reflection size */
+static int g_bsmall;      /* bloom chain at 240x136 from the capture (bloom_setup) */
+static int g_prev_fresh;  /* g_prev.tex holds this frame (prev_capture), for the bloom */
 static void prev_capture(GpuMesh *quad) {
     /* the copy taken now carries this frame's arrows: their rectangle goes with it */
     memcpy(g_prev.mask, g_prev.mask_next, sizeof g_prev.mask);
     g_prev.mask_next[0] = g_prev.mask_next[1] = 2.0f; g_prev.mask_next[2] = g_prev.mask_next[3] = -2.0f;
-    if (!g_prev.want || g_prev.failed || !quad || !g_scene.tex) return;
+    g_prev_fresh = 0;
+    if ((!g_prev.want && !g_bsmall) || g_prev.failed || !quad || !g_scene.tex) return;
     if (!g_prev.fbo) {
         g_prev.w = 240; g_prev.h = 136;
         glGenTextures(1, &g_prev.tex);
@@ -2695,6 +2800,7 @@ static void prev_capture(GpuMesh *quad) {
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g_scene.tex);
     draw_gpumesh(quad);
     g_prev.valid = 1;
+    g_prev_fresh = 1;
 }
 /* Into the bound reflection target (render_refl_begin). VP = projection x
    view, column-major; only its rotation part is used (rays, not points). */
@@ -3029,6 +3135,71 @@ static const char *BLOOM_FINAL_FS = BLOOM_FINAL_LUT("", "");
 static const char *BLOOM_FINAL_DOF_FS = BLOOM_FINAL_LUT(FIN_DOF_DECL, FIN_DOF_MIX);
 static const char *BLOOM_FINAL_POLY_FS = BLOOM_FINAL_POLY("", "");
 static const char *BLOOM_FINAL_POLY_DOF_FS = BLOOM_FINAL_POLY(FIN_DOF_DECL, FIN_DOF_MIX);
+/* The polynomial treatment for the plain in-game frame, with the inputs that
+   are constant there folded away: no speed blur, no DOF, flash (1,1,1) (the
+   scene texture is <= 1, so the min is a no-op), no alpha lift (mix by 0),
+   bloom on (x1), no letterbox (step always 1). Same arithmetic as
+   BLOOM_FINAL_POLY on those inputs, fewer instructions per pixel in the one
+   pass that scales with the screen. bloom_composite_ picks it per frame;
+   ux0:data/NFSU2/finfull.txt keeps the full shader (A/B). */
+static const char *BLOOM_FINAL_FAST_FS =
+    GLSL_HEADER
+    "varying vec2 vUV; uniform sampler2D uTex; uniform sampler2D uGlow;\n"
+    "void main(){\n"
+    "  vec3 c=texture2D(uTex,vUV).rgb;\n"
+    "  c.b=((0.040048*c.b+0.139653)*c.b+0.820287)*c.b-0.000106;\n"
+    "  c=clamp(c+clamp(1.0-(max(c.r,c.g)-c.b),0.0,1.0)*0.01,0.0,1.0);\n"
+    "  vec4 q=vec4(c,dot(c,vec3(0.3,0.59,0.11)));\n"
+    "  vec4 lo=((0.360683*q+0.382482)*q+0.789274)*q-0.000070;\n"
+    "  vec4 hi=((0.321546*q-1.239069)*q+2.232983)*q-0.315162;\n"
+    "  vec4 g=clamp(mix(lo,hi,step(0.4,q)),0.0,1.0);\n"
+    "  gl_FragColor=vec4(mix(g.rgb,c,g.a)+texture2D(uGlow,vUV).rgb,1.0);\n"
+    "}\n";
+/* The same with the speed blur's mix and the letterbox kept (race frames
+   with the blur, intro frames): FIN_SPEED_MIX without its branch (uSpeed 0
+   mixes nothing) and FIN_OUT's step. Same arithmetic as BLOOM_FINAL_POLY
+   with flash (1,1,1), no lift, bloom on, no DOF. */
+static const char *BLOOM_FINAL_FAST2_FS =
+    GLSL_HEADER
+    "varying vec2 vUV; uniform sampler2D uTex; uniform sampler2D uGlow;\n"
+    "uniform sampler2D uSpeedTex; uniform float uSpeed; uniform float uLbH; uniform vec3 uFlash;\n"
+    "void main(){\n"
+    "  vec3 c=min(mix(texture2D(uTex,vUV).rgb,texture2D(uSpeedTex,vUV).rgb,uSpeed)*uFlash,1.0);\n"
+    "  c.b=((0.040048*c.b+0.139653)*c.b+0.820287)*c.b-0.000106;\n"
+    "  c=clamp(c+clamp(1.0-(max(c.r,c.g)-c.b),0.0,1.0)*0.01,0.0,1.0);\n"
+    "  vec4 q=vec4(c,dot(c,vec3(0.3,0.59,0.11)));\n"
+    "  vec4 lo=((0.360683*q+0.382482)*q+0.789274)*q-0.000070;\n"
+    "  vec4 hi=((0.321546*q-1.239069)*q+2.232983)*q-0.315162;\n"
+    "  vec4 g=clamp(mix(lo,hi,step(0.4,q)),0.0,1.0);\n"
+    "  gl_FragColor=vec4((mix(g.rgb,c,g.a)+texture2D(uGlow,vUV).rgb)*step(abs(vUV.y-0.5),uLbH),1.0);\n"
+    "}\n";
+/* The two fast paths with fewer instructions (perf review D 6): the gain
+   curve's two cubics, step and mix as one cubic fitted over [0,1] with
+   g(1) >= 1 (max 2.3/255, mean 1.5/255), and the warm-colour lift
+   clamp(1-(max(r,g)-b),0,1)*0.01 as its constant 0.01 (differs only where
+   r or g exceed b; at most 3.7/255 after the curve). */
+#define FIN_TREAT_A \
+    "  c.b=((0.040048*c.b+0.139653)*c.b+0.820287)*c.b-0.000106;\n" \
+    "  c=min(c+0.01,1.0);\n" \
+    "  vec4 q=vec4(c,dot(c,vec3(0.3,0.59,0.11)));\n" \
+    "  vec4 g=clamp(((-0.673444*q+0.896295)*q+0.786722)*q-0.009072,0.0,1.0);\n"
+static const char *BLOOM_FINAL_FAST_A_FS =
+    GLSL_HEADER
+    "varying vec2 vUV; uniform sampler2D uTex; uniform sampler2D uGlow;\n"
+    "void main(){\n"
+    "  vec3 c=texture2D(uTex,vUV).rgb;\n"
+    FIN_TREAT_A
+    "  gl_FragColor=vec4(mix(g.rgb,c,g.a)+texture2D(uGlow,vUV).rgb,1.0);\n"
+    "}\n";
+static const char *BLOOM_FINAL_FAST2_A_FS =
+    GLSL_HEADER
+    "varying vec2 vUV; uniform sampler2D uTex; uniform sampler2D uGlow;\n"
+    "uniform sampler2D uSpeedTex; uniform float uSpeed; uniform float uLbH; uniform vec3 uFlash;\n"
+    "void main(){\n"
+    "  vec3 c=min(mix(texture2D(uTex,vUV).rgb,texture2D(uSpeedTex,vUV).rgb,uSpeed)*uFlash,1.0);\n"
+    FIN_TREAT_A
+    "  gl_FragColor=vec4((mix(g.rgb,c,g.a)+texture2D(uGlow,vUV).rgb)*step(abs(vUV.y-0.5),uLbH),1.0);\n"
+    "}\n";
 /* the DOF blur passes: the bloom's tap grid on the plain frame */
 static const char *DOF_BLUR_FS =
     GLSL_HEADER
@@ -3063,6 +3234,8 @@ static struct {
     GLuint ob, blur, glow, obblur, glow2;   /* obblur+glow2: the fused chain */
     GLint blur_step, glow_step, obblur_step, glow2_step;
     struct { GLuint p; GLint vt, bloom, lift, flash, lbh, dof, speed; } fin[2];   /* plain, depth of field */
+    GLuint fin_fast;           /* BLOOM_FINAL_FAST_FS, 0 = always the full shader */
+    GLuint fin_fast2; GLint ff2_speed, ff2_lbh, ff2_flash;   /* BLOOM_FINAL_FAST2_FS: speed blur / letterbox frames */
     GLuint speed; GLint speed_ofs;   /* the speed blur passes */
     GLuint dofblur; GLint dofblur_step;
     GLuint lut;
@@ -3176,7 +3349,20 @@ static GLuint bloom_program(const char *fs, const char *name) { return bloom_pro
 static GLuint bloom_program_vs(const char *vs, const char *fs, const char *name) {
     GLuint p = glCreateProgram();
     glAttachShader(p, compile(GL_VERTEX_SHADER, vs));
+#if defined(__vita__) && !defined(OPENUG2_SIM_PRE_H)
+    /* ux0:data/NFSU2/posthalf.txt: post fragment maths at half precision
+       (vitaGL's translator ignores mediump; everything is fp32 otherwise).
+       Off by default until a HW A/B shows the cost and the look. */
+    static int half = -1;
+    if (half < 0) { FILE *f = fopen("ux0:data/NFSU2/posthalf.txt", "rb"); half = f != NULL; if (f) fclose(f);
+                    printf("post shaders: %s precision\n", half ? "half (posthalf.txt)" : "full"); }
+    extern void vglUseLowPrecision(GLboolean val);
+    if (half) vglUseLowPrecision(GL_TRUE);
     glAttachShader(p, compile(GL_FRAGMENT_SHADER, fs));
+    if (half) vglUseLowPrecision(GL_FALSE);
+#else
+    glAttachShader(p, compile(GL_FRAGMENT_SHADER, fs));
+#endif
     glBindAttribLocation(p, 0, "aPos");
     glBindAttribLocation(p, 1, "aUV");
     glLinkProgram(p);
@@ -3249,7 +3435,29 @@ static int bloom_dof_targets(void) {
 }
 static int bloom_setup(int sw, int sh) {
     g_bloom.state = -1;
-    g_bloom.w = sw / 2; g_bloom.h = sh / 2;
+    /* The bloom, speed blur and depth of field run at a fixed 360x204 (half
+       of the old 720x408 3D) whatever the scene size, as the GameCube runs
+       them at a fixed 320x240 / 160x120 (0x801e10d4, 0x801d830c): at native
+       960x544 half size would cost ~3 ms more for the same glow.
+       ux0:data/NFSU2/bloomfull.txt keeps them at half the scene, for A/B. */
+    int full = 0;
+    {   FILE *fb = fopen("ux0:data/NFSU2/bloomfull.txt", "rb");
+        if (fb) { fclose(fb); full = 1; } }
+    if (getenv("OPENUG2_BLOOMFULL")) full = 1;   /* the sim */
+    /* 11-29 (perf review D): at native the chain runs at 240x136 and reads
+       the screen reflection's 240x136 box-filtered copy of the frame
+       (prev_capture) instead of the 960x544 frame; the taps keep the
+       360x204 spacing in screen terms, so the glow covers the same area.
+       bloom360.txt: 360x204 from the frame, as before. */
+    int b360 = 0;
+    {   FILE *fb = fopen("ux0:data/NFSU2/bloom360.txt", "rb");
+        if (fb) { fclose(fb); b360 = 1; } }
+    if (getenv("OPENUG2_BLOOM360")) b360 = 1;
+    g_bsmall = 0;
+    if (full || sw / 2 < 360) { g_bloom.w = sw / 2; g_bloom.h = sh / 2; }
+    else if (!b360 && sw >= 960) { g_bloom.w = 240; g_bloom.h = 136; g_bsmall = 1; }
+    else { g_bloom.w = 360; g_bloom.h = 204; }
+    printf("bloom chain: %dx%d%s\n", g_bloom.w, g_bloom.h, g_bsmall ? " from the 240x136 frame copy (bloom360.txt = 360x204)" : "");
     for (int i = 0; i < 4; i++) {
         if (!bloom_target(i)) return 0;
     }
@@ -3265,6 +3473,26 @@ static int bloom_setup(int sw, int sh) {
         g_bloom.fin[1].p = bloom_program(lut ? BLOOM_FINAL_DOF_FS : BLOOM_FINAL_POLY_DOF_FS,
                                          "final + depth of field");
         printf("visual treatment: %s curves\n", lut ? "LUT (vtlut.txt)" : "polynomial");
+        int full = lut;
+#ifdef __vita__
+        FILE *fu = fopen("ux0:data/NFSU2/finfull.txt", "rb");
+        if (fu) { fclose(fu); full = 1; }
+#endif
+        /* perf review D 6: the fast paths with the gain curve as one cubic and
+           the warm-colour term as its constant; finexact.txt / OPENUG2_FINEXACT:
+           the exact curves */
+        int exact = getenv("OPENUG2_FINEXACT") != NULL;
+        {   FILE *fx = fopen("ux0:data/NFSU2/finexact.txt", "rb"); if (fx) { fclose(fx); exact = 1; } }
+        if (!full) printf("final composite curves: %s\n", exact ? "exact (finexact.txt)"
+                                                              : "one cubic, max 2.3/255 (+3.7/255 on saturated warm colours)");
+        g_bloom.fin_fast = full ? 0 : bloom_program(exact ? BLOOM_FINAL_FAST_FS : BLOOM_FINAL_FAST_A_FS, "final (in-game fast path)");
+        g_bloom.fin_fast2 = full ? 0 : bloom_program(exact ? BLOOM_FINAL_FAST2_FS : BLOOM_FINAL_FAST2_A_FS,
+                                                     "final (speed blur / letterbox fast path)");
+        if (g_bloom.fin_fast2) { g_bloom.ff2_speed = glGetUniformLocation(g_bloom.fin_fast2, "uSpeed");
+                                 g_bloom.ff2_lbh = glGetUniformLocation(g_bloom.fin_fast2, "uLbH");
+                                 g_bloom.ff2_flash = glGetUniformLocation(g_bloom.fin_fast2, "uFlash"); }
+        printf("final composite: %s\n", g_bloom.fin_fast ? "in-game fast path on plain frames"
+               : lut ? "full shader (LUT)" : "full shader (finfull.txt)");
     }
     if (!g_bloom.ob || !g_bloom.blur || !g_bloom.glow || !g_bloom.fin[0].p) return 0;
     g_bloom.blur_step = glGetUniformLocation(g_bloom.blur, "uStep");
@@ -3280,7 +3508,7 @@ static int bloom_setup(int sw, int sh) {
         g_bloom.fin[i].dof = glGetUniformLocation(p, "uDof");
         g_bloom.fin[i].speed = glGetUniformLocation(p, "uSpeed");
         GLint u = glGetUniformLocation(p, "uBlur");
-        if (u >= 0) glUniform1i(u, 3);   /* bloom_program left p bound */
+        if (u >= 0) { glUseProgram(p); glUniform1i(u, 3); }   /* p itself: fin_fast was linked after it */
     }
     g_bloom.speed = bloom_program_vs(SPEED_VS, SPEED_FS, "speed blur");
     g_bloom.speed_ofs = g_bloom.speed ? glGetUniformLocation(g_bloom.speed, "uOfs") : -1;
@@ -3376,6 +3604,12 @@ static int bloom_composite_(GpuMesh *quad, int sw, int sh) {
     enum { A, B };
     int prev = 2 + g_bloom.cur, next = 2 + (g_bloom.cur ^ 1);
     float tx = 1.0f / (float)g_bloom.w, ty = 1.0f / (float)g_bloom.h;
+    GLuint src = g_scene.tex;   /* what the first passes read */
+    if (g_bsmall) {
+        tx = 1.0f / 360.0f; ty = 1.0f / 204.0f;   /* the 360x204 tap spacing */
+        if (g_prev_fresh) src = g_prev.tex;
+    }
+    g_prev_fresh = 0;
 #ifdef __vita__
     extern int vita_probe_skip;                         /* GPU probe pass 9 */
     if (vita_probe_skip == 9) { next = prev; goto composite; }
@@ -3387,7 +3621,7 @@ static int bloom_composite_(GpuMesh *quad, int sw, int sh) {
         glUseProgram(g_bloom.sob);
         glUniform2f(g_bloom.sob_step, tx, 0.0f);
         glUniform1f(glGetUniformLocation(g_bloom.sob, "uObOfs"), ob_ofs);
-        bloom_pass(A, g_bloom.sob, g_scene.tex, quad);            /* overbright + H */
+        bloom_pass(A, g_bloom.sob, src, quad);            /* overbright + H */
         glUseProgram(g_bloom.sblur);
         glUniform2f(g_bloom.sblur_step, 0.0f, ty);
         bloom_pass(B, g_bloom.sblur, g_bloom.tex[A], quad);       /* V */
@@ -3397,7 +3631,7 @@ static int bloom_composite_(GpuMesh *quad, int sw, int sh) {
         glUniform2f(g_bloom.sglow_step, 0.0f, ty);
         glUniform1f(glGetUniformLocation(g_bloom.sglow, "uSub"), sub);
         glUniform1f(glGetUniformLocation(g_bloom.sglow, "uAdd"), add);
-        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, g_scene.tex);
+        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, src);
         glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, g_bloom.tex[prev]);
         bloom_pass(next, g_bloom.sglow, g_bloom.tex[A], quad);    /* V + subtract + glow */
         g_bloom.cur ^= 1;
@@ -3407,12 +3641,12 @@ static int bloom_composite_(GpuMesh *quad, int sw, int sh) {
         glUseProgram(g_bloom.obblur);
         glUniform2f(g_bloom.obblur_step, tx, ty);
         glUniform1f(glGetUniformLocation(g_bloom.obblur, "uObOfs"), ob_ofs);
-        bloom_pass(A, g_bloom.obblur, g_scene.tex, quad);   /* overbright + H + V */
+        bloom_pass(A, g_bloom.obblur, src, quad);   /* overbright + H + V */
         glUseProgram(g_bloom.glow2);
         glUniform2f(g_bloom.glow2_step, tx, ty);
         glUniform1f(glGetUniformLocation(g_bloom.glow2, "uSub"), sub);
         glUniform1f(glGetUniformLocation(g_bloom.glow2, "uAdd"), add);
-        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, g_scene.tex);
+        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, src);
         glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, g_bloom.tex[prev]);
         bloom_pass(next, g_bloom.glow2, g_bloom.tex[A], quad);  /* H + V + glow */
         g_bloom.cur ^= 1;
@@ -3420,7 +3654,7 @@ static int bloom_composite_(GpuMesh *quad, int sw, int sh) {
     }
     glUseProgram(g_bloom.ob);
     glUniform1f(glGetUniformLocation(g_bloom.ob, "uObOfs"), ob_ofs);
-    bloom_pass(A, g_bloom.ob, g_scene.tex, quad);
+    bloom_pass(A, g_bloom.ob, src, quad);
     glUseProgram(g_bloom.blur);
     glUniform2f(g_bloom.blur_step, tx, 0.0f);
     bloom_pass(B, g_bloom.blur, g_bloom.tex[A], quad);     /* H */
@@ -3433,7 +3667,7 @@ static int bloom_composite_(GpuMesh *quad, int sw, int sh) {
     glUniform2f(g_bloom.glow_step, 0.0f, ty);
     glUniform1f(glGetUniformLocation(g_bloom.glow, "uSub"), sub);
     glUniform1f(glGetUniformLocation(g_bloom.glow, "uAdd"), add);
-    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, g_scene.tex);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, src);
     glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, g_bloom.tex[prev]);
     bloom_pass(next, g_bloom.glow, g_bloom.tex[B], quad);
     g_bloom.cur ^= 1;
@@ -3448,7 +3682,7 @@ composite:;  /* screen = treatment(dof(scene)) + G */
     if (dof && g_bloom.sblur) {   /* the same blur as separable non-dependent passes */
         glUseProgram(g_bloom.sblur);
         glUniform2f(g_bloom.sblur_step, tx, 0.0f);
-        bloom_pass(DB, g_bloom.sblur, g_scene.tex, quad);          /* box + H */
+        bloom_pass(DB, g_bloom.sblur, src, quad);          /* box + H */
         glUniform2f(g_bloom.sblur_step, 0.0f, ty);
         bloom_pass(DA, g_bloom.sblur, g_bloom.tex[DB], quad);      /* V */
         glUniform2f(g_bloom.sblur_step, tx, 0.0f);
@@ -3458,7 +3692,7 @@ composite:;  /* screen = treatment(dof(scene)) + G */
     } else if (dof) {
         glUseProgram(g_bloom.dofblur);
         glUniform2f(g_bloom.dofblur_step, tx, ty);
-        bloom_pass(DB, g_bloom.dofblur, g_scene.tex, quad);
+        bloom_pass(DB, g_bloom.dofblur, src, quad);
         bloom_pass(DA, g_bloom.dofblur, g_bloom.tex[DB], quad);
     }
     /* speed blur (0x5cc460): B = the frame's 4 taps at o, A = B's at 4o,
@@ -3472,14 +3706,62 @@ composite:;  /* screen = treatment(dof(scene)) + G */
         const float *o = g_speed.o;
         glUseProgram(g_bloom.speed);
         glUniform4f(g_bloom.speed_ofs, o[0], o[1], o[2], o[3]);
-        bloom_pass(B, g_bloom.speed, g_scene.tex, quad);
+        bloom_pass(B, g_bloom.speed, src, quad);
         glUniform4f(g_bloom.speed_ofs, 4.0f * o[0], 4.0f * o[1], 4.0f * o[2], 4.0f * o[3]);
         bloom_pass(A, g_bloom.speed, g_bloom.tex[B], quad);
         speed = (float)(int)(fminf(g_speed.k, 1.0f) * 255.0f) / 255.0f;
     }
+#ifdef __vita__
+    {   /* gfx mode 4 (sdl_vita.c, A/B calibration): phase 1 adds 8 empty 64x64
+           scenes, phase 2 one extra scene with 2 full-screen composite passes */
+        extern int vita_calib_phase;
+        static GLuint cfbo[3], ctex[3]; static int cw, ch;
+        if (vita_calib_phase && (!cfbo[0] || cw != sw || ch != sh)) {
+            if (cfbo[0]) { glDeleteFramebuffers(3, cfbo); glDeleteTextures(3, ctex); }
+            glGenFramebuffers(3, cfbo); glGenTextures(3, ctex);
+            for (int i = 0; i < 3; i++) {
+                glBindTexture(GL_TEXTURE_2D, ctex[i]);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, i < 2 ? 64 : sw, i < 2 ? 64 : sh, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+                glBindFramebuffer(GL_FRAMEBUFFER, cfbo[i]);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ctex[i], 0);
+            }
+            cw = sw; ch = sh;
+        }
+        if (vita_calib_phase == 1) {
+            glDisable(GL_DEPTH_TEST);
+            for (int i = 0; i < 8; i++) {
+                glBindFramebuffer(GL_FRAMEBUFFER, cfbo[i & 1]); glViewport(0, 0, 64, 64);
+                glClear(GL_COLOR_BUFFER_BIT);
+            }
+        } else if (vita_calib_phase == 2) {
+            glBindFramebuffer(GL_FRAMEBUFFER, cfbo[2]); glViewport(0, 0, sw, sh);
+            glUseProgram(g_bloom.fin_fast ? g_bloom.fin_fast : g_bloom.fin[0].p);
+            glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, g_bloom.tex[next]);
+            glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, g_bloom.lut);
+            glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g_scene.tex);
+            /* blended (the output's alpha is 1, same pixels): two opaque quads
+               let the GPU's hidden-surface removal shade only the second, which
+               halved the measured fill (review M-D1) */
+            glDisable(GL_DEPTH_TEST);
+            glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            draw_gpumesh(quad); draw_gpumesh(quad);
+            glDisable(GL_BLEND);
+        }
+    }
+#endif
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, sw, sh);
-    {   const int f = dof;
+    if (g_bloom.fin_fast && !dof && speed == 0.0f && g_vt_on && !g_vt_lift && g_bloom_on
+        && g_flash[0] == 1.0f && g_flash[1] == 1.0f && g_flash[2] == 1.0f && g_dof.lbh >= 0.5f) {
+        glUseProgram(g_bloom.fin_fast);   /* same output as fin[0] on these inputs */
+    } else if (g_bloom.fin_fast2 && !dof && g_vt_on && !g_vt_lift && g_bloom_on) {
+        /* the same with the speed mix, the letterbox and the flash / rain tint */
+        glUseProgram(g_bloom.fin_fast2);
+        glUniform1f(g_bloom.ff2_speed, speed);
+        glUniform3f(g_bloom.ff2_flash, g_flash[0], g_flash[1], g_flash[2]);
+        glUniform1f(g_bloom.ff2_lbh, g_dof.lbh);
+        glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, speed > 0.0f ? g_bloom.tex[A] : g_scene.tex);
+    } else {   const int f = dof;
         glUseProgram(g_bloom.fin[f].p);
         glUniform1f(g_bloom.fin[f].vt, g_vt_on ? 1.0f : 0.0f);
         glUniform1f(g_bloom.fin[f].bloom, g_bloom_on ? 1.0f : 0.0f);
@@ -3496,8 +3778,61 @@ composite:;  /* screen = treatment(dof(scene)) + G */
     glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, g_bloom.tex[next]);
     glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, g_bloom.lut);
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g_scene.tex);
+#ifdef OPENUG2_SIM_PRE_H
+    {   /* test aid OPENUG2_FINCHECK: every 30th frame on a fast path, the fast
+           program and the full one (fin[0]) drawn off screen and compared */
+        static int nchk; GLint cur = 0; glGetIntegerv(GL_CURRENT_PROGRAM, &cur);
+        int fast = g_bloom.fin_fast && (GLuint)cur == g_bloom.fin_fast ? 1
+                 : g_bloom.fin_fast2 && (GLuint)cur == g_bloom.fin_fast2 ? 2 : 0;
+        if (fast && getenv("OPENUG2_FINCHECK") && ++nchk % 30 == 0) {
+            static GLuint cf, ct; static int cw, ch;
+            if (!cf || cw != sw || ch != sh) {
+                if (cf) { glDeleteFramebuffers(1, &cf); glDeleteTextures(1, &ct); }
+                glGenTextures(1, &ct); glBindTexture(GL_TEXTURE_2D, ct);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, sw, sh, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+                glGenFramebuffers(1, &cf); glBindFramebuffer(GL_FRAMEBUFFER, cf);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ct, 0);
+                glBindTexture(GL_TEXTURE_2D, g_scene.tex); cw = sw; ch = sh;
+            }
+            unsigned char *x = malloc((size_t)sw * sh * 4), *y = malloc((size_t)sw * sh * 4);
+            glBindFramebuffer(GL_FRAMEBUFFER, cf);
+            draw_gpumesh(quad); glReadPixels(0, 0, sw, sh, GL_RGBA, GL_UNSIGNED_BYTE, x);
+            glUseProgram(g_bloom.fin[0].p);
+            glUniform1f(g_bloom.fin[0].vt, 1.0f); glUniform1f(g_bloom.fin[0].bloom, 1.0f);
+            glUniform1f(g_bloom.fin[0].lift, 0.0f); glUniform3f(g_bloom.fin[0].flash, g_flash[0], g_flash[1], g_flash[2]);
+            glUniform1f(g_bloom.fin[0].lbh, g_dof.lbh); glUniform1f(g_bloom.fin[0].speed, speed);
+            if (speed > 0.0f) { glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, g_bloom.tex[A]); glActiveTexture(GL_TEXTURE0); }
+            draw_gpumesh(quad); glReadPixels(0, 0, sw, sh, GL_RGBA, GL_UNSIGNED_BYTE, y);
+            int mx = 0; long nd = 0;
+            for (long i = 0; i < (long)sw * sh; i++) for (int k = 0; k < 3; k++) {
+                int d = abs((int)x[i*4+k] - (int)y[i*4+k]); if (d > mx) mx = d; if (d > 1) nd++; }
+            printf("fincheck: fast%d speed %.3f lbh %.2f: max diff %d, %ld channels over 1\n", fast, speed, g_dof.lbh, mx, nd);
+            free(x); free(y);
+            glUseProgram((GLuint)cur);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        }
+    }
+#endif
     draw_gpumesh(quad);
     return 1;
+}
+
+/* 3D scale for a screen W wide: 1 (the 3D at the full 960x544, the default
+   since 11-29: HW s14 held 30 fps at native, <=0.8% frames over 34 ms), or
+   720 / W when ux0:data/NFSU2/res720.txt (sim: OPENUG2_RES720) asks for the
+   old 720x408 3D (the display is then 720x408 too, sdl_vita.c). */
+static int g_native = -1;
+int render_native(void) {
+    if (g_native < 0) {
+        FILE *f = fopen("ux0:data/NFSU2/res720.txt", "rb");
+        g_native = !(f != NULL || getenv("OPENUG2_RES720") != NULL);   /* env: the sim */
+        if (f) fclose(f);
+        printf("3D resolution: %s\n", g_native ? "native 960x544" : "720x408 (res720.txt)");
+    }
+    return g_native;
+}
+float render_scene_scale(int screen_w) {
+    return render_native() ? 1.0f : 720.0f / (float)screen_w;
 }
 
 int render_scene_begin(int screen_w, int screen_h, float scale) {
@@ -3512,6 +3847,16 @@ int render_scene_begin(int screen_w, int screen_h, float scale) {
     if (!g_scene.fbo || g_scene.w != w || g_scene.h != h) {
         if (g_scene.fbo) { glDeleteFramebuffers(1, &g_scene.fbo); glDeleteTextures(1, &g_scene.tex);
                            glDeleteRenderbuffers(1, &g_scene.depth); g_scene.fbo = 0; }
+#if defined(__vita__) && !defined(OPENUG2_SIM_PRE_H)
+        /* perf review D 7: the scene's colour surface tiled (HW 11-29: race
+           0.5-0.7% frames over 34 ms vs 1.2-2.2% linear; hwshot PNGs match).
+           nofbotiled.txt: linear. */
+        extern void vglSetFramebufferTiling(GLboolean enable);
+        static int tiled = -1;
+        if (tiled < 0) { FILE *tf = fopen("ux0:data/NFSU2/nofbotiled.txt", "rb"); tiled = tf == NULL; if (tf) fclose(tf);
+                         printf("scene target: %s colour surface\n", tiled ? "tiled" : "linear (nofbotiled.txt)"); }
+        if (tiled) vglSetFramebufferTiling(GL_TRUE);
+#endif
         glGenTextures(1, &g_scene.tex);
         glBindTexture(GL_TEXTURE_2D, g_scene.tex);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
@@ -3526,6 +3871,9 @@ int render_scene_begin(int screen_w, int screen_h, float scale) {
         glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g_scene.depth);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_scene.tex, 0);
+#if defined(__vita__) && !defined(OPENUG2_SIM_PRE_H)
+        if (tiled) vglSetFramebufferTiling(GL_FALSE);
+#endif
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
             printf("scaled rendering unavailable (framebuffer incomplete); using native\n");
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -4361,6 +4709,39 @@ static const char *FS_BONE =
     "  vec4 t=texture2D(uTex,vUV);\n"
     "  if(uCut>0.5 && t.a<0.5) discard;\n"
     "  gl_FragColor=vec4(clamp(2.0*t.rgb*vD.rgb,0.0,1.0),uBlend>0.5?t.a:" DOF_ALPHA("1.0") "); }\n";
+/* FS_BONE without the discard, for the slices with uCut 0 and the shadows
+   (perf review D 9): a program that can discard loses the hidden-surface
+   removal for every draw it runs; same pixels */
+static const char *FS_BONE_SOLID =
+    GLSL_HEADER
+    "varying vec2 vUV; varying vec4 vD; varying float vDepth;\n"
+    "uniform sampler2D uTex; uniform float uCut, uBlend, uDofW;\n"
+    "void main(){\n"
+    "  vec4 t=texture2D(uTex,vUV);\n"
+    "  gl_FragColor=vec4(clamp(2.0*t.rgb*vD.rgb,0.0,1.0),uBlend>0.5?t.a:" DOF_ALPHA("1.0") "); }\n";
+/* 0 = unavailable or nobonesolid.txt: everything on render_bone_program */
+GLuint render_bone_program_solid(void) {
+    static GLuint prog; static int tried;
+    if (tried) return prog;
+    tried = 1;
+    FILE *f = fopen("ux0:data/NFSU2/nobonesolid.txt", "rb");
+    if (f || getenv("OPENUG2_NOBONESOLID")) { if (f) fclose(f); printf("worldbone: one program (nobonesolid.txt)\n"); return 0; }
+#ifdef __vita__
+    prog = program_cached(VS_BONE, FS_BONE_SOLID);
+#else
+    prog = glCreateProgram();
+    glAttachShader(prog, compile(GL_VERTEX_SHADER, VS_BONE));
+    glAttachShader(prog, compile(GL_FRAGMENT_SHADER, FS_BONE_SOLID));
+    glBindAttribLocation(prog, 0, "aPos");
+    glBindAttribLocation(prog, 1, "aUV");
+    glBindAttribLocation(prog, 2, "aNor");
+    glLinkProgram(prog);
+#endif
+    GLint ok = 0; glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    printf("worldbone solid program (no discard): %s\n", ok ? "ok" : "link failed");
+    if (!ok) { glDeleteProgram(prog); prog = 0; }
+    return prog;
+}
 GLuint render_bone_program(void) {
     static GLuint prog; static int tried;
     if (tried) return prog;
@@ -4456,6 +4837,14 @@ void render_wheel_mesh_n(const RProg *r, GpuMesh *mesh, GLuint texture, int mode
        TIRE and RIM retain their authored cutout textures. */
     if (mesh->car_material == N2_MAT_INTERIOR) cut = 0;
     glBindTexture(GL_TEXTURE_2D,texture);
+#ifdef OPENUG2_SIM_PRE_H
+    {   /* test aid (OPENUG2_WHEELCENSUS=1): each cutout wheel slice's texels under
+           0.5 alpha within its UV triangles (reviewer D item 4a, 11-29) */
+        static int census = -1;
+        if (census < 0) census = getenv("OPENUG2_WHEELCENSUS") != NULL;
+        if (cut && census) { void sim_wheel_census(unsigned, unsigned, unsigned, unsigned, int); sim_wheel_census(texture, mesh->car_material, mesh->vbo, mesh->ibo, mesh->nidx); }
+    }
+#endif
     glUniform1f(r->uUseTex,texture?1.0f:0.0f);
     glUniform1f(r->uAlphaTest,cut?1.0f:0.0f);
     glUniform1f(r->uTextureAlpha,translucent?1.0f:0.0f);
@@ -4797,7 +5186,12 @@ void render_prehalve_tex(N2Tex *t) {
 }
 #endif
 
+/* hw1129s5 slow-frame hunt: the last upload_tex call's parts (ms) for the
+   streamer's worst-upload log: 0 prep (halve + interleave), 1 glTexImage2D,
+   2 glGenerateMipmap */
+double g_uptex_ms[3];
 GLuint upload_tex(const N2Tex *t) {
+    Uint64 ut0 = SDL_GetPerformanceCounter(), ut1 = ut0, ut2 = ut0;
     GLuint id = 0; glGenTextures(1, &id); glBindTexture(GL_TEXTURE_2D, id);
     {   /* test aid: OPENUG2_TEXDUMP_ID=<GL id from a sim probe> saves that texture's pixels */
         const char *e = getenv("OPENUG2_TEXDUMP_ID");
@@ -4848,14 +5242,21 @@ GLuint upload_tex(const N2Tex *t) {
             px[p*4]=rgb[p*3]; px[p*4+1]=rgb[p*3+1];
             px[p*4+2]=rgb[p*3+2]; px[p*4+3]=alpha[p];
         }
+        ut1 = SDL_GetPerformanceCounter();
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,px);
         free(px);
-    } else
+    } else {
+        ut1 = SDL_GetPerformanceCounter();
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGB,w,h,0,GL_RGB,GL_UNSIGNED_BYTE,rgb);
+    }
 #ifdef __vita__
     free(half_rgb); free(half_alpha);
 #endif
+    ut2 = SDL_GetPerformanceCounter();
     glGenerateMipmap(GL_TEXTURE_2D);
+    {   double k = 1000.0 / (double)SDL_GetPerformanceFrequency();
+        g_uptex_ms[0] = (double)(ut1 - ut0) * k; g_uptex_ms[1] = (double)(ut2 - ut1) * k;
+        g_uptex_ms[2] = (double)(SDL_GetPerformanceCounter() - ut2) * k; }
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);

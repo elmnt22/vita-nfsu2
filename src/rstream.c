@@ -114,6 +114,7 @@ typedef struct RsSolid RsSolid;
 typedef struct {
     N2Batch b;                 /* vbo/ibo/ioff/index_count (+tex at draw) */
     float lo[3], hi[3];        /* model-space bounds */
+    float ulo, uhi;            /* its U range (a flipped race barrier mirrors over it) */
     int tex;                   /* slot in g_tex, -1 none */
     int page;                  /* build: the vertex page; GPU names after upload */
     unsigned char reflect, mat_exact, glow;
@@ -184,6 +185,7 @@ struct RsSec {
     int *texs; int ntex;       /* g_tex slots this section's meshes use */
     Uint32 t_queued, t_built;
     long bytes_gpu;
+    int cp_state; unsigned cp_mark;   /* 1: GPU copies queued up to cp_mark (state 3, not drawn yet) */
 };
 
 typedef struct { int number, npts; float lo[2], hi[2]; float *pts; } RsBound;
@@ -220,7 +222,7 @@ static struct {
     /* scenery groups (0x34107/0x34108 in the companion): the tile build's rule,
        world_scenery.h wg_selection_visible, for the current event and career stage */
     unsigned char *compdata; long complen; WGTable wgt; int wgt_ok;
-    WGSelection sel; int sel_on, sel_key[3];
+    WGSelection sel; int sel_on, sel_race, sel_key[3];
     /* textures */
     unsigned char *pin; long pinlen; N2Tpk tpk;
     int cold;                  /* started, its first area not in yet (rstream_cold) */
@@ -489,14 +491,26 @@ done:
     rs_unlock(&g_mx);
 }
 /* main: upload decoded textures within the budget */
+static double rs_worst_tex, rs_worst_tex_part[3]; static int rs_worst_tex_w, rs_worst_tex_h, rs_worst_tex_kind = '-';
+static long rs_st_slowtex;   /* texture uploads over 4 ms */
 static void rs_tex_upload(Uint64 deadline) {
     if (!g.ndec) return;   /* nothing decoded: no 8192-slot walk */
     for (int i = 0; i < RS_TEXCAP; i++) {
         if (g_tex[i].state != 2) continue;
         if (SDL_GetPerformanceCounter() > deadline) return;
         RsTex *e = &g_tex[i];
-        GLuint id = render_world_dxt_enabled() && e->t.dxt && e->t.dxtfmt
-                  ? upload_tpk_texture_to_gpu(&e->t) : (e->t.rgb ? upload_tex(&e->t) : 0);
+        Uint64 u0 = SDL_GetPerformanceCounter();
+        int isdxt = render_world_dxt_enabled() && e->t.dxt && e->t.dxtfmt;
+        extern double g_uptex_ms[3];
+        g_uptex_ms[0] = g_uptex_ms[1] = g_uptex_ms[2] = 0;
+        GLuint id = isdxt ? upload_tpk_texture_to_gpu(&e->t) : (e->t.rgb ? upload_tex(&e->t) : 0);
+        double ums = (double)(SDL_GetPerformanceCounter() - u0) * 1000.0 / (double)SDL_GetPerformanceFrequency();
+        if (ums > rs_worst_tex) {
+            rs_worst_tex = ums; rs_worst_tex_w = e->t.w; rs_worst_tex_h = e->t.h;
+            rs_worst_tex_kind = isdxt ? 'D' : e->t.alpha ? 'A' : 'R';
+            memcpy(rs_worst_tex_part, g_uptex_ms, sizeof rs_worst_tex_part);
+        }
+        if (ums > 4.0) rs_st_slowtex++;
         long nb = rs_tex_bytes(&e->t);
         free(e->t.rgb); free(e->t.alpha); free(e->t.dxt); memset(&e->t, 0, sizeof e->t);
         rs_lock(&g_mx);
@@ -727,6 +741,7 @@ static void rs_build_solid(RsBuild *B, long beg, long end) {
         render_mesh_normals(m, nor);
         RsMesh *rm = &s->mesh[s->nmesh++]; memset(rm, 0, sizeof *rm);
         for (int c = 0; c < 3; c++) { rm->lo[c] = 1e30f; rm->hi[c] = -1e30f; }
+        rm->ulo = 1e30f; rm->uhi = -1e30f;
         int vb = p->nv;
 #ifdef OPENUG2_SIM_PRE_H
         {   /* test aid (simulator): OPENUG2_RS_KEYV=<texkey hex> logs that key's meshes' vertices (pos, uv, colour) */
@@ -752,6 +767,8 @@ static void rs_build_solid(RsBuild *B, long beg, long end) {
             if (m->vcol) memcpy(o->col, m->vcol + v * 4, 4);
             else o->col[0] = o->col[1] = o->col[2] = o->col[3] = 255;
             for (int c = 0; c < 3; c++) { if (q[c] < rm->lo[c]) rm->lo[c] = q[c]; if (q[c] > rm->hi[c]) rm->hi[c] = q[c]; }
+            if (q[3] < rm->ulo) rm->ulo = q[3];
+            if (q[3] > rm->uhi) rm->uhi = q[3];
         }
         free(nor);
         rm->b.ioff = (unsigned)(p->ni * 2);
@@ -877,7 +894,7 @@ static void rs_sec_free_all(RsSec *s) {
     }
     free(s->scen); s->scen = NULL; s->nscen = 0;
     free(s->texs); s->texs = NULL; s->ntex = 0;
-    s->bytes_gpu = 0;
+    s->bytes_gpu = 0; s->cp_state = 0;
 }
 
 /* read() with the whole size at once: newlib's fread trickles through a small
@@ -1181,49 +1198,130 @@ static RsSolid *rs_solid(uint32_t hash) {
     return NULL;
 }
 /* GPU upload of a built section: 1 = done */
-static int rs_activate(RsSec *s) {
+/* hw1129s5/s6: the frames over 34 ms left at native were CPU spikes in the
+   world pass as sections came in. hw1129s6 timed them: one page's
+   glBufferData was 10-17 ms (vitaGL copies the vertices into GPU memory on
+   the calling thread, ~7 us/KB -- the same cost PERF_PLAN P2.3 moved off the
+   frame thread for the tile batches). Now as there: the frame thread only
+   allocates (glBufferData with no data + the buffer's address) and the GPU
+   copy worker (cores 1-2, vita_copy_push) fills it; the section stays built
+   (state 3, not drawn) until those copies have passed, then registers.
+   rsactone.txt / OPENUG2_RSACTONE = the copies inside glBufferData again. */
+static int rs_act_async = -1;
+static long rs_st_async;           /* sections uploaded through the copy worker */
+static double rs_worst_act, rs_worst_upd, rs_worst_draw, rs_worst_cull;   /* worst single call / frame, per stats line */
+static double rs_worst_part[4];   /* the worst update's wanted list, texture uploads, the rest before them, unloads */
+extern void vita_copy_push(void *dst, const void *src, unsigned n);
+extern unsigned vita_copy_mark(void);
+extern int vita_copy_passed(unsigned mark);
+static int rs_activate(RsSec *s, Uint64 deadline) {
+    (void)deadline;
     for (int k = 0; k < s->ntex; k++) { int st = g_tex[s->texs[k]].state; if (st != 3 && st != 4) return 0; }
-    long bytes = 0;
+    if (rs_act_async < 0) {
+        FILE *f = fopen("ux0:data/NFSU2/rsactone.txt", "rb");
+        rs_act_async = !(f || getenv("OPENUG2_RSACTONE"));
+        if (f) fclose(f);
+        printf("rstream: section upload %s%c", rs_act_async ? "copied on the GPU copy worker" : "copied in glBufferData (rsactone.txt)", 10);
+    }
     /* model pages go to the GPU only for instances left unbaked: an X library
        and a fully baked section draw from the bake pages alone (the X CPU copy
        stays for later bakes) */
     int models = rs_letter(s->number) != 24 && s->unbaked > 0;
-    for (int i = 0; i < s->npage && models; i++) {
-        RsPage *p = &s->page[i];
-        if (!p->nv || !p->ni) continue;
-        glGenBuffers(1, &p->vbo); glGenBuffers(1, &p->ibo);
-        glBindBuffer(GL_ARRAY_BUFFER, p->vbo);
-        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)p->nv * (GLsizeiptr)sizeof(BatchedVertex), p->v, GL_STATIC_DRAW);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, p->ibo);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)p->ni * 2, p->ix, GL_STATIC_DRAW);
-        bytes += (long)p->nv * (long)sizeof(BatchedVertex) + (long)p->ni * 2;
+    int np = models ? s->npage : 0, total = np + s->nbpage;
+    if (s->cp_state == 1) {   /* copies queued: done yet? */
+        if (!vita_copy_passed(s->cp_mark)) return 0;
+        s->cp_state = 0;
+        goto finish;
     }
-    for (int i = 0; i < s->nbpage; i++) {
-        RsPage *p = &s->bpage[i];
+    for (int i = 0; i < total; i++) {
+        RsPage *p = i < np ? &s->page[i] : &s->bpage[i - np];
         if (!p->nv || !p->ni) continue;
+        GLsizeiptr vb = (GLsizeiptr)p->nv * (GLsizeiptr)sizeof(BatchedVertex), ib = (GLsizeiptr)p->ni * 2;
         glGenBuffers(1, &p->vbo); glGenBuffers(1, &p->ibo);
         glBindBuffer(GL_ARRAY_BUFFER, p->vbo);
-        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)p->nv * (GLsizeiptr)sizeof(BatchedVertex), p->v, GL_STATIC_DRAW);
+        glBufferData(GL_ARRAY_BUFFER, vb, rs_act_async ? NULL : p->v, GL_STATIC_DRAW);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, p->ibo);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)p->ni * 2, p->ix, GL_STATIC_DRAW);
-        bytes += (long)p->nv * (long)sizeof(BatchedVertex) + (long)p->ni * 2;
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, ib, rs_act_async ? NULL : p->ix, GL_STATIC_DRAW);
+        if (rs_act_async) {
+            void *dv = glMapBuffer(GL_ARRAY_BUFFER, GL_WRITE_ONLY);
+            void *di = glMapBuffer(GL_ELEMENT_ARRAY_BUFFER, GL_WRITE_ONLY);
+            if (dv) vita_copy_push(dv, p->v, (unsigned)vb);
+            if (di) vita_copy_push(di, p->ix, (unsigned)ib);
+            /* vitaGL keeps the pointer (unmap only clears its flag); the
+               simulator's desktop GL copied inline and needs it unmapped */
+            glUnmapBuffer(GL_ELEMENT_ARRAY_BUFFER);
+            glUnmapBuffer(GL_ARRAY_BUFFER);
+            if (!dv || !di) {   /* no mapping: the copy here after all */
+                glBindBuffer(GL_ARRAY_BUFFER, p->vbo); glBufferData(GL_ARRAY_BUFFER, vb, p->v, GL_STATIC_DRAW);
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, p->ibo); glBufferData(GL_ELEMENT_ARRAY_BUFFER, ib, p->ix, GL_STATIC_DRAW);
+            }
+        }
+        s->bytes_gpu += (long)vb + (long)ib;
     }
     glBindBuffer(GL_ARRAY_BUFFER, 0); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    if (rs_act_async) {
+        s->cp_mark = vita_copy_mark(); s->cp_state = 1; rs_st_async++;
+        if (!vita_copy_passed(s->cp_mark)) return 0;   /* (the simulator copies inline) */
+        s->cp_state = 0;
+    }
+finish:
     /* an X library keeps its CPU vertices: later sections bake from them */
     if (rs_letter(s->number) != 24) rs_sec_free_cpu(s);
     for (int i = 0; i < s->nmesh; i++) {
         RsMesh *m = &s->mesh[i];
         m->b.vbo = s->page[m->page].vbo; m->b.ibo = s->page[m->page].ibo;
     }
-    s->bytes_gpu = bytes;
     rs_register(s);
     s->state = 4;
     g.st_sec_up++;
     return 1;
 }
+/* hw1129s6/s7: a zone change unloads every unwanted section in one frame,
+   14-58 ms on the Vita (frees + glDeleteBuffers + waiting on a section's
+   copies). The section leaves the lists at once (state 0, unregistered, one
+   g_gen bump as before); its memory goes to a graveyard that rs_grave_drain
+   frees ~1 ms a frame. rsunloadnow.txt / OPENUG2_RSUNLOADNOW = all at once. */
+#define RS_GRAVE 96
+static RsSec *g_grave[RS_GRAVE];
+static int g_ngrave, rs_grave_on = -1;
+static long rs_st_grave;            /* sections freed later (stats) */
+static long g_st_ahead;             /* predicted-zone lists added to the main view (stats) */
+static void rs_grave_free(RsSec *c) {
+    while (c->cp_state == 1 && !vita_copy_passed(c->cp_mark)) SDL_Delay(0);
+    rs_sec_free_all(c);
+    free(c);
+}
+/* blocking = all of it (stop / park); else until the deadline, copies still running skipped */
+static void rs_grave_drain(int blocking, Uint64 deadline) {
+    int keep = 0;
+    for (int i = 0; i < g_ngrave; i++) {
+        RsSec *c = g_grave[i];
+        if (!blocking && (SDL_GetPerformanceCounter() >= deadline
+                          || (c->cp_state == 1 && !vita_copy_passed(c->cp_mark)))) { g_grave[keep++] = c; continue; }
+        rs_grave_free(c);
+    }
+    g_ngrave = keep;
+}
 static void rs_unload(RsSec *s) {
     if (s->state == 4) rs_unregister(s);
-    rs_sec_free_all(s);
+    if (rs_grave_on < 0) {
+        FILE *f = fopen("ux0:data/NFSU2/rsunloadnow.txt", "rb");
+        rs_grave_on = !(f || getenv("OPENUG2_RSUNLOADNOW"));
+        if (f) fclose(f);
+        printf("rstream: unloaded sections %s%c", rs_grave_on ? "freed over the next frames (~1 ms a frame)" : "freed at once (rsunloadnow.txt)", 10);
+    }
+    RsSec *c = rs_grave_on && g_ngrave < RS_GRAVE ? (RsSec *)malloc(sizeof *c) : NULL;
+    if (c) {   /* its memory moves; the slot is empty for the next build */
+        *c = *s;
+        s->page = NULL; s->npage = 0; s->bpage = NULL; s->nbpage = 0; s->bake_v = 0; s->unbaked = 0;
+        s->mesh = NULL; s->nmesh = 0; s->sol = NULL; s->nsol = 0; s->scen = NULL; s->nscen = 0;
+        s->texs = NULL; s->ntex = 0; s->bytes_gpu = 0; s->cp_state = 0;
+        g_grave[g_ngrave++] = c; rs_st_grave++;
+    } else {
+        /* copies still running into its buffers, from its CPU arrays: let them pass */
+        while (s->cp_state == 1 && !vita_copy_passed(s->cp_mark)) SDL_Delay(0);
+        rs_sec_free_all(s);
+    }
     s->state = 0;
     g.st_unload++;
 }
@@ -1317,6 +1415,7 @@ void rstream_park_for(const char *next_track) {
         if (L == 24 || L == 25) { keep += s->state == 3 || s->state == 4; continue; }
         if (s->state) rs_unload(s);
     }
+    rs_grave_drain(1, 0);
     free(g.tpk.blk); memset(&g.tpk, 0, sizeof g.tpk);
     g.pin = NULL; g.pinlen = 0;   /* borrowed: the caller unpins it next */
     int ntex = 0; for (int i = 0; i < RS_TEXCAP; i++) ntex += g_tex[i].state == 3;
@@ -1333,6 +1432,7 @@ void rstream_stop(void) {
         SDL_WaitThread(g.thr, NULL); g.thr = NULL;
     }
     for (int i = 0; i < g.nsec; i++) if (g.sec[i].state) rs_unload(&g.sec[i]);
+    rs_grave_drain(1, 0);
     for (int i = 0; i < RS_TEXCAP; i++) {
         if (g_tex[i].state == 3 && g_tex[i].tex) glDeleteTextures(1, &g_tex[i].tex);
         free(g_tex[i].t.rgb); free(g_tex[i].t.alpha); free(g_tex[i].t.dxt);
@@ -1455,6 +1555,7 @@ void rstream_set_event(int event) {
     int eff = event;
     if (eff && !wg_event_group_present(&g.wgt, eff)) eff = 0;   /* no group of its own: unfiltered */
     if (eff && wg_selection_open(&g.wgt, eff, &g.sel)) g.sel_on = 1;
+    g.sel_race = eff > 0;   /* a race's selection: its reversed run mirrors 0x200 placements */
     g_sel_gen++;
     printf("rstream: scenery groups for event %d (career stage %d): %s, %d overrides\n",
            event, g_wg_career_stage, g.sel_on ? "selected" : "unfiltered", (int)g.sel.count);
@@ -1583,6 +1684,7 @@ void rstream_update(const float cam[3]) {
     if (!g.active) return;
     Uint64 f = SDL_GetPerformanceFrequency(), t0 = SDL_GetPerformanceCounter();
     Uint32 now = SDL_GetTicks();
+    Uint64 tz0 = 0, tzm = 0, tz1 = 0;
     if (g.have_pos && now > g.t_pos) {
         float dt = (float)(now - g.t_pos) * 0.001f;
         for (int c = 0; c < 3; c++) {
@@ -1618,9 +1720,11 @@ void rstream_update(const float cam[3]) {
     static int frames;
     if (zone && (zone != g.zone || pz != g.pzone || ++frames >= 60)) {
         frames = 0;
+        tz0 = SDL_GetPerformanceCounter();
         int changed = zone != g.zone || pz != g.pzone;
         g.zone = zone; g.pzone = pz;
         rs_rebuild_wanted();
+        tzm = SDL_GetPerformanceCounter();
         if (changed) {   /* PC: unwanted sections out at once (X and Y stay) */
             for (int i = 0; i < g.nsec; i++) {
                 RsSec *s = &g.sec[i]; int L = rs_letter(s->number);
@@ -1632,11 +1736,19 @@ void rstream_update(const float cam[3]) {
                 if (st == 3 || st == 4) rs_unload(s);
             }
         }
+        tz1 = SDL_GetPerformanceCounter();
+    }
+    if (g_ngrave) {   /* the unloaded sections' memory, ~1 ms a frame (counted with the unloads) */
+        Uint64 gz0 = SDL_GetPerformanceCounter();
+        rs_grave_drain(0, gz0 + f / 1000);
+        tz1 += SDL_GetPerformanceCounter() - gz0;
     }
     /* uploads: textures, then built sections, ~3 ms a frame (more while nothing is drawn yet) */
     int have4 = 0; for (int i = 0; i < g.nsec && !have4; i++) have4 = g.sec[i].state == 4 && rs_letter(g.sec[i].number) < 24;
     Uint64 budget = f * (have4 ? 3 : 30) / 1000, deadline = t0 + budget;
+    Uint64 tt0 = SDL_GetPerformanceCounter();
     rs_tex_upload(deadline);
+    Uint64 tt1 = SDL_GetPerformanceCounter();
     /* built sections (state 3) are rare: test the state first, read the clock
        only around real work (hwlog84: ~800 clock reads a frame were 1.7 ms) */
     int over = 0;
@@ -1650,7 +1762,10 @@ void rstream_update(const float cam[3]) {
             if (pass == 0 && rs_letter(s->number) < 24) continue;   /* X/Y/Z first */
             Uint64 a0 = SDL_GetPerformanceCounter();
             if (a0 >= deadline) { over = 1; break; }
-            if (rs_activate(s)) g.st_up_ms += (double)(SDL_GetPerformanceCounter() - a0) * 1000.0 / (double)f;
+            int done = rs_activate(s, deadline);
+            double ams = (double)(SDL_GetPerformanceCounter() - a0) * 1000.0 / (double)f;
+            g.st_up_ms += ams;
+            if (ams > rs_worst_act) rs_worst_act = ams;
         }
     if (g.cold) {
         int left = 0;
@@ -1662,7 +1777,15 @@ void rstream_update(const float cam[3]) {
             g.cold = 0;
         }
     }
-    g.st_upd_ms += (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)f;
+    double ums = (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)f;
+    g.st_upd_ms += ums;
+    if (ums > rs_worst_upd) {
+        rs_worst_upd = ums;
+        rs_worst_part[0] = (double)(tzm - tz0) * 1000.0 / (double)f;   /* wanted list */
+        rs_worst_part[3] = (double)(tz1 - tzm) * 1000.0 / (double)f;   /* unloads */
+        rs_worst_part[1] = (double)(tt1 - tt0) * 1000.0 / (double)f;   /* texture uploads */
+        rs_worst_part[2] = (double)(tt0 - t0) * 1000.0 / (double)f - rs_worst_part[0] - rs_worst_part[3];   /* zone search etc. */
+    }
 }
 
 /* the loading screen's wait (retail holds it until the TrackStreamer has
@@ -1734,11 +1857,11 @@ static void rs_xbox(const float M[16], const float lo[3], const float hi[3], flo
     }
 }
 
-typedef struct { const RsSolid *s; int mtx; int state; } RsRec;   /* mtx: -1 identity, else index */
+typedef struct { const RsSolid *s; int mtx; int state; int flip; } RsRec;   /* mtx: -1 identity, else index */
 #define RS_MAXREC 6000
 static RsRec g_rec[RS_MAXREC]; static float g_mtx[RS_MAXREC][16]; static int g_nrec, g_nmtx;
 /* a deferred draw: one instanced mesh (mtx = its matrix) or one merged bake run (mtx -1) */
-typedef struct { const RsMesh *m; GLuint vbo, ibo; unsigned ioff, count; int mtx; unsigned char row; } RsDef;
+typedef struct { const RsMesh *m; GLuint vbo, ibo; unsigned ioff, count; int mtx; unsigned char row, flip; } RsDef;
 static RsScen *g_touched[512]; static int g_ntouched;
 #define RS_MAXDEF 8192
 static RsDef g_def[4][RS_MAXDEF]; static int g_ndef[4];   /* 0 reflect, 1 cutout, 2 blend/add, 3 glow */
@@ -1749,12 +1872,17 @@ typedef struct {
     int aux;
 } RsCull;
 
-/* groups + smackable props, per instance, once per selection (bsearches) */
+/* groups + smackable props, per instance, once per selection (bsearches):
+   1 hidden (group), 2 a smokeable prop, 4 drawn with its artwork mirrored --
+   an MW race barrier the race runs the other way round (xpcity.c '*',
+   world_tiles.c wt_flip_artwork; GitHub #47 follow-up: the retail streamer
+   never mirrored them, so their arrows pointed MW's way again) */
 static void rs_hide_fill(RsScen *sc) {
     for (int i = 0; i < sc->ninst; i++) {
         unsigned char h = 0;
         if (g.sel_on && !wg_selection_visible(&g.sel, (unsigned)sc->number, (unsigned)i)) h = 1;   /* the tiles' rule */
         else if (smk_is_prop((unsigned)sc->number, (unsigned)i)) h = 2;   /* smokeable.c draws, hits and smashes those */
+        else if (g.sel_on && wg_selection_flipped(&g.sel, (unsigned)sc->number, (unsigned)i, g.sel_race)) h = 4;
         sc->hide[i] = h;
     }
     sc->hide_gen = g_sel_gen;
@@ -1799,7 +1927,8 @@ static void rs_draw_instance(RsCull *K, RsScen *sc, int ii, int state) {
     /* 1 precull */
     if (K->cell >= 0 && in->pre >= 0 && (sc->pre[in->pre * 0x80 + (K->cell >> 3)] >> (K->cell & 7) & 1)) { g.st_cull[0]++; return; }
     /* scenery groups / props (the port's rules, not the 0x10 exclusion bit) */
-    if (sc->hide[ii]) { g.st_cull[sc->hide[ii] == 1 ? 7 : 6]++; return; }
+    if (sc->hide[ii] & 3) { g.st_cull[sc->hide[ii] == 1 ? 7 : 6]++; return; }
+    int flip = sc->hide[ii] == 4;
     if (K->aux) {   /* an auxiliary view: near, and standing up where asked */
         const RsDrawCtx *c = K->c;
         if (in->hi[2] < c->minz || in->hi[2] - in->lo[2] < c->minh) return;
@@ -1825,7 +1954,7 @@ static void rs_draw_instance(RsCull *K, RsScen *sc, int ii, int state) {
     }
     if (pixels < 17) { g.st_cull[3]++; return; }   /* < 2, then the main view's 17 */
     /* 5 LOD */
-    if (sc->bk && sc->bk[ii]) {   /* baked: mark it; the bake runs draw it */
+    if (sc->bk && sc->bk[ii]) {   /* baked: mark it; the bake runs draw it (0x10: mirrored, its pieces one by one) */
         const RsSolid *a = sc->bm[info][0], *b = sc->bm[info][1];
         float fb = 0.0f;
         if (a) {
@@ -1838,7 +1967,7 @@ static void rs_draw_instance(RsCull *K, RsScen *sc, int ii, int state) {
             if (g_ntouched >= 512) { g.st_cull[5]++; return; }
             g_touched[g_ntouched++] = sc; sc->touched = 1;
         }
-        sc->vis[ii] = (unsigned char)(lod + 1);
+        sc->vis[ii] = (unsigned char)((lod + 1) | (flip ? 0x10 : 0));
         g.st_binst++;
         return;
     }
@@ -1861,7 +1990,7 @@ static void rs_draw_instance(RsCull *K, RsScen *sc, int ii, int state) {
     if (!so->nm) return;
     if (g_nrec >= RS_MAXREC) { g.st_cull[5]++; return; }
     RsRec *r = &g_rec[g_nrec++];
-    r->s = so; r->state = state; r->mtx = -1;
+    r->s = so; r->state = state; r->mtx = -1; r->flip = flip;
     if (!(flags & 0x100)) {
         float *M = g_mtx[g_nmtx];
         M[3] = M[7] = M[11] = 0.0f; M[15] = 1.0f;
@@ -1920,6 +2049,14 @@ static void rs_set_mtx(const RsDrawCtx *c, int mtx) {
     }
     g_lastmtx = mtx;
 }
+/* RProg.uUFlip for the next draw: a mirrored instance's mesh, over its own U range */
+static int g_lastflip;
+static void rs_set_flip(const RsDrawCtx *c, const RsMesh *m, int flip) {
+    if (!flip && !g_lastflip) return;
+    if (flip) glUniform4f(c->rp->uUFlip, m->ulo + m->uhi, 1.0f, 0.0f, 0.0f);   /* 4f: the variant shim's */
+    else glUniform4f(c->rp->uUFlip, 0.0f, 0.0f, 0.0f, 0.0f);
+    g_lastflip = flip;
+}
 static void rs_def_batch(const RsDef *d, N2Batch *b) {
     *b = d->m->b; b->vbo = d->vbo; b->ibo = d->ibo; b->ioff = d->ioff; b->index_count = d->count;
 }
@@ -1961,6 +2098,16 @@ static int rs_mesh_class(const RsDrawCtx *c, const RsMesh *m, unsigned char md) 
          : md == N2_DRAW_CUTOUT ? 1 : m->reflect && c->refl_ready ? 0 : -1;
 }
 
+int rs_auxflags(void) {
+    static int on = -1;
+    if (on < 0) {
+        FILE *f = fopen("ux0:data/NFSU2/noauxflags.txt", "rb");
+        on = !f && !getenv("OPENUG2_NOAUXFLAGS"); if (f) fclose(f);
+        printf("side views: %s\n", on ? "retail scenery flags (0x40)" : "main view's flags (noauxflags.txt)");
+    }
+    return on;
+}
+
 int rstream_draw(const RsDrawCtx *c) {
     if (!g.active) return 0;
     Uint64 f = SDL_GetPerformanceFrequency(), t0 = SDL_GetPerformanceCounter();
@@ -1993,6 +2140,13 @@ int rstream_draw(const RsDrawCtx *c) {
        is left out: the port decides group members by its own selection above,
        as the tile build does (world_scenery.h) */
     K.cull = 0x02 | 0x08;
+    /* side views (road reflection, env faces): retail's SetupSceneryCullInfo
+       (GC 0x800c3c9c, PC 0x4888a0) adds 0x40 for a reflection / env view and
+       no 0x02 (not a player view), so only instances authored with 0x40 are
+       drawn there (31% of Bayview's) and the reflection-only pieces (0x02)
+       are. ux0:data/NFSU2/noauxflags.txt (sim: OPENUG2_NOAUXFLAGS) = the
+       main view's flags as before. */
+    if (aux && rs_auxflags()) K.cull = 0x08 | 0x40;
     g_nrec = g_nmtx = 0; g_ndef[0] = g_ndef[1] = g_ndef[2] = g_ndef[3] = 0; g_ntouched = 0;
     /* WhatSectionsShouldWeDraw */
     int zone = rs_find_zone(c->cam[0], c->cam[1]);
@@ -2006,12 +2160,76 @@ int rstream_draw(const RsDrawCtx *c) {
         }
     } else
         for (int n = 1; n < 2600 && nl < 160; n++) if (g_hdr[n] && n % 100 < 10) list[nl++] = g_hdr[n];
+    /* MW/Carbon cities, main view: the predicted zone's list too (the zone the
+       eye reaches in 1.5 s, whose sections the streamer already wants). The
+       data's lists leave out pieces just past a zone's edge, so they popped in
+       as the eye crossed it -- Palmont's overpass at (2331, 1184), user 11-29.
+       Frustum culling still applies. ux0:data/NFSU2/rsnoahead.txt = the
+       eye's zone only (Bayview always). */
+    {   static int ahead_on = -1;
+        if (ahead_on < 0) {
+            FILE *f = fopen("ux0:data/NFSU2/rsnoahead.txt", "rb");
+            ahead_on = !(f || getenv("OPENUG2_RSNOAHEAD"));
+            if (f) fclose(f);
+        }
+        /* every predicted zone since the eye entered its zone stays drawn
+           until the eye's zone changes: a prediction that flips back (a turn
+           at a junction) must not take pieces away again */
+        static int az[4], naz, az_zone;
+        int pz = g.pzone;
+        if (!aux) {
+            if (zone != az_zone) { naz = 0; az_zone = zone; }
+            if (ahead_on && g.xp && zone && pz && pz != zone && g.drv[pz]) {
+                int have = 0;
+                for (int i = 0; i < naz && !have; i++) have = az[i] == pz;
+                if (!have) {
+                    if (naz == 4) { memmove(az, az + 1, 3 * sizeof *az); naz = 3; }
+                    az[naz++] = pz;
+                }
+            }
+        }
+        for (int a = 0; !aux && a < naz; a++) {
+            const RsDriv *dv = g.drv[az[a]]; int added = 0;
+            for (int j = 0; dv && j < dv->n && nl < 160; j++) {
+                int n = dv->v[j];
+                if (n <= 0 || n >= RS_NUM || !g_hdr[n] || (n >= 2600 && n < 2700)) continue;
+                int dup = 0;
+                for (int i = 0; i < nl && !dup; i++) dup = list[i] == g_hdr[n];
+                if (!dup) { list[nl++] = g_hdr[n]; added++; }
+            }
+            g_st_ahead += added;
+        }
+    }
+#ifdef OPENUG2_SIM_PRE_H
+    if (!aux) {   /* test aid: the draw zone and its list as they change */
+        static int lz = -1;
+        if (zone != lz) {
+            int vn = zone && g.drv[zone] ? g.drv[zone]->n : -1, miss = 0;
+            if (vn > 0) for (int j = 0; j < vn; j++) { int n = g.drv[zone]->v[j]; if (n > 0 && n < RS_NUM && !g_hdr[n]) miss++; }
+            printf("rstream draw zone %d -> %d at (%.1f %.1f): list %d sections, %d not loaded, %d drawn lists\n",
+                   lz, zone, c->cam[0], c->cam[1], vn, miss, nl);
+            if (vn > 0) { printf("  list:"); for (int j = 0; j < vn; j++) printf(" %d", g.drv[zone]->v[j]); printf("\n"); }
+            for (int i = 0; i < g.nbnd; i++)
+                if (rs_inside(&g.bnd[i], c->cam[0], c->cam[1]))
+                    printf("  inside boundary %d (order %d), list %d\n", g.bnd[i].number, i,
+                           g.drv[g.bnd[i].number] ? g.drv[g.bnd[i].number]->n : -1);
+            for (int j = 0; vn > 0 && j < vn; j++) {
+                int n = g.drv[zone]->v[j];
+                if (n <= 0 || n >= RS_NUM || g_hdr[n]) continue;
+                int si = g.secof[n]; const RsSec *S = si >= 0 ? &g.sec[si] : NULL;
+                printf("  not drawn: %d %s state %d wanted %d size %ld\n", n, S ? S->name : "(none)",
+                       S ? S->state : -9, S ? S->wanted : -9, S ? S->size : 0L);
+            }
+            lz = zone;
+        }
+    }
+#endif
     for (int i = 0; i < nl; i++) rs_tree_cull(&K, list[i]);
     Uint64 t1 = SDL_GetPerformanceCounter();
 
     /* draw: opaque now (instance order), the rest deferred into retail's order */
     int draws = 0;
-    g_lasttex = (GLuint)-1; g_lastmtx = -2; g_lastcut = 0;
+    g_lasttex = (GLuint)-1; g_lastmtx = -2; g_lastcut = 0; g_lastflip = 1;
     glUniform1f(c->rp->uAlphaTest, 0.0f);
     for (int r = 0; r < g_nrec; r++) {
         const RsRec *R = &g_rec[r]; const RsSolid *so = R->s;
@@ -2055,11 +2273,11 @@ int rstream_draw(const RsDrawCtx *c) {
                 if (g_ndef[q] < RS_MAXDEF) {
                     RsDef *d = &g_def[q][g_ndef[q]++]; d->m = m; d->vbo = m->b.vbo; d->ibo = m->b.ibo;
                     d->ioff = m->b.ioff; d->count = m->b.index_count; d->mtx = R->mtx;
-                    d->row = q == 2 && m->tex >= 0 ? g_tex[m->tex].order : 0;
+                    d->row = q == 2 && m->tex >= 0 ? g_tex[m->tex].order : 0; d->flip = (unsigned char)R->flip;
                 }
                 continue;
             }
-            rs_set_mtx(c, R->mtx);
+            rs_set_mtx(c, R->mtx); rs_set_flip(c, m, R->flip);
             rs_bind_tex(c, m, &m->b);
             draw_batch(&m->b); draws++; g_st_ident += R->mtx < 0;
         }
@@ -2068,12 +2286,13 @@ int rstream_draw(const RsDrawCtx *c) {
        one index range */
     for (int t = 0; t < g_ntouched; t++) {
         RsScen *sc = g_touched[t];
-        const RsPiece *run = NULL; unsigned rcount = 0;
+        const RsPiece *run = NULL; unsigned rcount = 0; int rflip = 0;
         for (int q = 0; q <= sc->npc; q++) {
             const RsPiece *pc = q < sc->npc ? &sc->pc[q] : NULL;
-            int on = pc && sc->vis[pc->inst] == pc->lod + 1;
+            int pv = pc ? sc->vis[pc->inst] : 0, pf = pv >> 4;
+            int on = pc && (pv & 0xf) == pc->lod + 1;
             if (on) g.st_bpieces++;
-            if (run && on && pc->page == run->page && pc->ioff == run->ioff + rcount * 2 && rs_piece_same(pc->src, run->src)) {
+            if (run && on && !pf && !rflip && pc->page == run->page && pc->ioff == run->ioff + rcount * 2 && rs_piece_same(pc->src, run->src)) {
                 rcount += pc->count; continue;
             }
             if (run) {   /* flush */
@@ -2097,19 +2316,19 @@ int rstream_draw(const RsDrawCtx *c) {
                     if (cq >= 0) {
                         if (g_ndef[cq] < RS_MAXDEF) {
                             RsDef *d = &g_def[cq][g_ndef[cq]++]; d->m = m; d->vbo = bp->vbo; d->ibo = bp->ibo;
-                            d->ioff = run->ioff; d->count = rcount; d->mtx = -1;
+                            d->ioff = run->ioff; d->count = rcount; d->mtx = -1; d->flip = (unsigned char)rflip;
                             d->row = cq == 2 && m->tex >= 0 ? g_tex[m->tex].order : 0;
                         }
                     } else if (cq == -1) {
                         N2Batch b = m->b; b.vbo = bp->vbo; b.ibo = bp->ibo; b.ioff = run->ioff; b.index_count = rcount;
-                        rs_set_mtx(c, -1); rs_bind_tex(c, m, &b);
+                        rs_set_mtx(c, -1); rs_set_flip(c, m, rflip); rs_bind_tex(c, m, &b);
                         draw_batch(&b); draws++; g_st_ident++;
                     }
                     g.st_bruns++;
                 }
                 run = NULL;
             }
-            if (on) { run = pc; rcount = pc->count; }
+            if (on) { run = pc; rcount = pc->count; rflip = pf; }
         }
         memset(sc->vis, 0, (size_t)sc->ninst); sc->touched = 0;
     }
@@ -2118,16 +2337,47 @@ int rstream_draw(const RsDrawCtx *c) {
         vita_set_reflect(1);
         for (int q = 0; q < g_ndef[0]; q++) {
             const RsDef *d = &g_def[0][q]; N2Batch b; rs_def_batch(d, &b);
-            rs_set_mtx(c, d->mtx); rs_bind_tex(c, d->m, &b); draw_batch(&b); draws++;
+            rs_set_mtx(c, d->mtx); rs_set_flip(c, d->m, d->flip); rs_bind_tex(c, d->m, &b); draw_batch(&b); draws++;
         }
         vita_set_reflect(0);
     }
     /* alpha test */
     if (g_ndef[1]) {
+        /* nearest first (perf review D 8; the old tile path sorted them too,
+           main.c): a discard draw behind a nearer one then fails the depth
+           test instead of being shaded. Stable, by the view depth of each
+           draw's box centre; same pixels except coplanar cut-outs, which
+           keep their order. rscutnosort.txt: submit order. */
+        static int cs_on = -1;
+        if (cs_on < 0) {
+            FILE *cf = fopen("ux0:data/NFSU2/rscutnosort.txt", "rb");
+            cs_on = !cf && !getenv("OPENUG2_RSCUTNOSORT");
+            if (cf) fclose(cf);
+            printf("streamed cut-outs: %s\n", cs_on ? "nearest first" : "submit order (rscutnosort.txt)");
+        }
+        if (cs_on && g_ndef[1] > 1 && g_ndef[1] <= 1024) {
+            static float key[1024];
+            const float *P = c->MVP;
+            for (int q = 0; q < g_ndef[1]; q++) {
+                const RsDef *d = &g_def[1][q];
+                float o[3], w[3];
+                for (int k = 0; k < 3; k++) o[k] = 0.5f * (d->m->b.bbox_min[k] + d->m->b.bbox_max[k]);
+                if (d->mtx >= 0) {
+                    const float *M = g_mtx[d->mtx];
+                    for (int k = 0; k < 3; k++) w[k] = M[k] * o[0] + M[4 + k] * o[1] + M[8 + k] * o[2] + M[12 + k];
+                } else memcpy(w, o, sizeof w);
+                key[q] = P[3] * w[0] + P[7] * w[1] + P[11] * w[2] + P[15];   /* clip w */
+            }
+            for (int q = 1; q < g_ndef[1]; q++) {   /* insertion sort, stable */
+                RsDef t = g_def[1][q]; float kq = key[q]; int r = q - 1;
+                while (r >= 0 && key[r] > kq) { g_def[1][r + 1] = g_def[1][r]; key[r + 1] = key[r]; r--; }
+                g_def[1][r + 1] = t; key[r + 1] = kq;
+            }
+        }
         glUniform1f(c->rp->uAlphaTest, 1.0f);
         for (int q = 0; q < g_ndef[1]; q++) {
             const RsDef *d = &g_def[1][q]; N2Batch b; rs_def_batch(d, &b);
-            rs_set_mtx(c, d->mtx); rs_bind_tex(c, d->m, &b); draw_batch(&b); draws++;
+            rs_set_mtx(c, d->mtx); rs_set_flip(c, d->m, d->flip); rs_bind_tex(c, d->m, &b); draw_batch(&b); draws++;
         }
         glUniform1f(c->rp->uAlphaTest, 0.0f);
     }
@@ -2149,7 +2399,7 @@ int rstream_draw(const RsDrawCtx *c) {
                     lastadd = add;
                 }
                 N2Batch b; rs_def_batch(d, &b);
-                rs_set_mtx(c, d->mtx); rs_bind_tex(c, d->m, &b); draw_batch(&b); draws++;
+                rs_set_mtx(c, d->mtx); rs_set_flip(c, d->m, d->flip); rs_bind_tex(c, d->m, &b); draw_batch(&b); draws++;
             }
         glUniform3fv(c->rp->uFogColor, 1, bfog);
         glUniform1f(c->rp->uTextureAlpha, 0.0f);
@@ -2164,7 +2414,7 @@ int rstream_draw(const RsDrawCtx *c) {
         glDepthMask(GL_FALSE); glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE);
         for (int q = 0; q < g_ndef[3]; q++) {
             const RsDef *d = &g_def[3][q]; N2Batch b; rs_def_batch(d, &b);
-            rs_set_mtx(c, d->mtx);
+            rs_set_mtx(c, d->mtx); rs_set_flip(c, d->m, d->flip);
             rs_bind_tex(c, d->m, &b);
             GLuint t = b.tex;
             glUniform1f(c->rp->uUnlit, t ? 0 : 1); glUniform1f(c->rp->uEmissiveTex, t ? 1 : 0);
@@ -2181,7 +2431,7 @@ int rstream_draw(const RsDrawCtx *c) {
         glDepthMask(GL_TRUE); glDisable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     }
-    rs_set_mtx(c, -1);
+    rs_set_mtx(c, -1); rs_set_flip(c, NULL, 0);
     if (aux) {
         memcpy(g.st_cull, aux_cull, sizeof aux_cull);
         g.st_binst = aux_b[0]; g.st_bruns = aux_b[1]; g.st_bpieces = aux_b[2];
@@ -2191,8 +2441,11 @@ int rstream_draw(const RsDrawCtx *c) {
 
     /* stats, every 600 frames */
     g.st_draws += draws; g.st_inst += g_nrec; g.st_frames++;
-    g.st_draw_ms += (double)(t2 - t0) * 1000.0 / (double)f;
-    static double cull_ms; cull_ms += (double)(t1 - t0) * 1000.0 / (double)f;
+    double dms = (double)(t2 - t0) * 1000.0 / (double)f, cms = (double)(t1 - t0) * 1000.0 / (double)f;
+    g.st_draw_ms += dms;
+    static double cull_ms; cull_ms += cms;
+    if (dms > rs_worst_draw) rs_worst_draw = dms;
+    if (cms > rs_worst_cull) rs_worst_cull = cms;
     if (g.st_frames >= 600) {
         double F = (double)g.st_frames;
         int nact = 0, nbuilt = 0, nq = 0, nwant = 0, nmiss = 0; long gpu = 0;
@@ -2220,8 +2473,14 @@ int rstream_draw(const RsDrawCtx *c) {
                g.st_cull[7] / F, g.st_cull[6] / F, g.st_cull[0] / F, g.st_cull[1] / F, g.st_cull[2] / F, g.st_cull[3] / F, g.st_cull[4] / F, g.st_cull[5] / F, g_st_mtxsw / F, g_st_texsw / F, g_st_ident / F,
                nwant, nact, nbuilt, nq, nmiss, g.st_unload, gpu / 1024, ntex, g.st_tex_up, g.tex_gpu / 1024);
         g.st_draws = g.st_inst = g.st_frames = 0; memset(g.st_cull, 0, sizeof g.st_cull);
-        printf("rstream: decoded backlog %ld KB now, %ld KB peak, worker waited %ld ms, %ld uploads from loading frames\n",
-               g.dec_bytes / 1024, g.dec_peak / 1024, g.st_dec_wait_ms, g.st_pump_up);
+        printf("rstream: decoded backlog %ld KB now, %ld KB peak, worker waited %ld ms, %ld uploads from loading frames, %.1f predicted-zone lists/frame drawn\n",
+               g.dec_bytes / 1024, g.dec_peak / 1024, g.st_dec_wait_ms, g.st_pump_up, g_st_ahead / F);
+        g_st_ahead = 0;
+        printf("rstream: worst frame of the last %d: update %.1f ms (wanted %.1f, textures %.1f, zones %.1f, unloads %.1f, one section upload %.1f ms), draw %.1f ms (cull %.1f) | sections through the copy worker %ld, freed later %ld (%d waiting) | worst texture %.1f ms (%c %dx%d: prep %.1f teximage %.1f mipmaps %.1f), %ld over 4 ms\n",
+               (int)F, rs_worst_upd, rs_worst_part[0], rs_worst_part[1], rs_worst_part[2], rs_worst_part[3], rs_worst_act, rs_worst_draw, rs_worst_cull, rs_st_async, rs_st_grave, g_ngrave,
+               rs_worst_tex, rs_worst_tex_kind, rs_worst_tex_w, rs_worst_tex_h, rs_worst_tex_part[0], rs_worst_tex_part[1], rs_worst_tex_part[2], rs_st_slowtex);
+        rs_worst_tex = 0; rs_worst_tex_kind = '-';
+        rs_worst_upd = rs_worst_act = rs_worst_draw = rs_worst_cull = 0;
         g.st_draw_ms = g.st_upd_ms = g.st_up_ms = cull_ms = 0; g.st_tex_up = 0; g_st_mtxsw = g_st_texsw = g_st_ident = 0;
     }
     return draws;

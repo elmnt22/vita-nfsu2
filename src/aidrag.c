@@ -297,9 +297,10 @@ static int drag_start(AiRacer *r)
 static float drag_rate(const AiRacer *r)
 {
     float mph = r->car.absv * 2.237f;                                   /* car +0x430, 0x78426c */
-    if (mph <= 0) return 0.75f;
-    if (100.0f <= mph) return 0.25f;
-    return (0.25f - 0.75f) * (mph / 100.0f) + 0.75f;
+    float k = r->dctl && g_drag_quick ? g_dq_rate : 1.0f;                    /* (GitHub #47, airacer.c) */
+    if (mph <= 0) return 0.75f * k;
+    if (100.0f <= mph) return 0.25f * k;
+    return ((0.25f - 0.75f) * (mph / 100.0f) + 0.75f) * k;
 }
 /* 0x41d720: from the lane nearest the car (2 at the least) move the lane
    plan up to |n| lanes (- left, + right) while 0x412500 allows each step at
@@ -407,6 +408,7 @@ void airacer_drag_lane(AiRacer *r, int right, int pressed)
         r->dl_cmd = cmd;
         r->dl_lo = r->dl_hi = 0xff;
         r->dl_moved = 0;
+        if (g_drag_quick) r->force_replan = 1;                          /* (GitHub #47: no kept plan before the change) */
     } else {
         r->force_replan = 1;
         r->dl_cmd = 2;
@@ -414,6 +416,13 @@ void airacer_drag_lane(AiRacer *r, int right, int pressed)
     }
 }
 int airacer_drag_lane_now(const AiRacer *r) { return r ? r->ls.lane : -1; }
+float airacer_drag_lat(const AiRacer *r, int tgt)   /* the car's (tgt: its steering target's) offset from its planned lane (test aid) */
+{
+    if (!r || r->L.n == 0 || r->ls.lane < 2) return -99.0f;
+    float pp = 0, lat = 0, q[3] = { r->drv->tgt[0], r->drv->tgt[1], r->car.pos[2] };
+    fl_locate(r->w->net, &r->L, tgt ? q : r->car.pos, &pp, &lat, r->ls.lane);
+    return lat;
+}
 void airacer_drag_why(const AiRacer *r, char *buf, int cap)
 {
     if (!r) { snprintf(buf, cap, "-"); return; }

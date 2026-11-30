@@ -899,15 +899,45 @@ static int scene_copy_gpu(const GLint vp[4])
     glUniform1i(glGetUniformLocation(R.cprog, "uScene"), 0);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex);
-    static const float q[16] = { -1, -1, 0, 0,  1, -1, 1, 0,  -1, 1, 0, 1,  1, 1, 1, 1 };
+    /* only what the drops read: each live drop samples the scene at
+       u in [x-w, x-w+h], v = 1 - [y+w-h, y+w] (FS_DROP, d.g / d.b in 0..1),
+       so copy those rectangles (+2 texels for the bilinear taps) instead of
+       the whole frame; the copy's other texels are never read.
+       ux0:data/NFSU2/raincopyall.txt (sim: OPENUG2_RAIN_COPYALL) = whole frame */
+    static int all = -1;
+    if (all < 0) { FILE *f = fopen("ux0:data/NFSU2/raincopyall.txt", "rb");
+                   all = f != NULL || getenv("OPENUG2_RAIN_COPYALL") != NULL; if (f) fclose(f);
+                   printf("rain: scene copy %s\n", all ? "whole frame (raincopyall.txt)" : "drop areas only"); }
+    static float q[NSCREEN * 24];
+    int nv = 0;
+    if (all) {
+        static const float full[24] = { -1,-1,0,0, 1,-1,1,0, -1,1,0,1,  1,-1,1,0, 1,1,1,1, -1,1,0,1 };
+        memcpy(q, full, sizeof full); nv = 6;
+    } else {
+        const float mu = 2.0f / (float)w, mv = 2.0f / (float)h;
+        for (int i = 0; i < R.nscreen; i++) {
+            const RScreenDrop *s = &R.sd[i];
+            if (s->maxlife <= 0.0f) continue;
+            float dh = s->size * 0.12f, dw = 0.25f * dh;
+            float u0 = s->x - dw, u1 = s->x - dw + dh, v0 = 1.0f - (s->y + dw), v1 = 1.0f - (s->y + dw - dh);
+            if (u0 > u1) { float t = u0; u0 = u1; u1 = t; }
+            if (v0 > v1) { float t = v0; v0 = v1; v1 = t; }
+            u0 -= mu; v0 -= mv; u1 += mu; v1 += mv;
+            u0 = u0 < 0 ? 0 : u0; v0 = v0 < 0 ? 0 : v0; u1 = u1 > 1 ? 1 : u1; v1 = v1 > 1 ? 1 : v1;
+            if (u0 >= u1 || v0 >= v1) continue;
+            float X0 = 2 * u0 - 1, X1 = 2 * u1 - 1, Y0 = 2 * v0 - 1, Y1 = 2 * v1 - 1;
+            const float e[24] = { X0,Y0,u0,v0, X1,Y0,u1,v0, X0,Y1,u0,v1,  X1,Y0,u1,v0, X1,Y1,u1,v1, X0,Y1,u0,v1 };
+            memcpy(q + nv * 4, e, sizeof e); nv += 6;
+        }
+    }
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
     glBindBuffer(GL_ARRAY_BUFFER, R.vbo);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)sizeof q, q, GL_STREAM_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(sizeof(float) * 4 * (size_t)(nv ? nv : 1)), q, GL_STREAM_DRAW);
     glDisableVertexAttribArray(2); glDisableVertexAttribArray(3);
     glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, (void *)0);
     glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, (void *)8);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    if (nv) glDrawArrays(GL_TRIANGLES, 0, nv);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);   /* back to the frame: the drops draw over it */
 #ifdef OPENUG2_SIM_PRE_H
     {   /* test aid OPENUG2_RAIN_COPYCHECK: every 60th copy, scene vs copy pixel diff */

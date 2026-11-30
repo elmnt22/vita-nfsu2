@@ -171,6 +171,8 @@ typedef struct {
                         Zero everywhere else; the car pass clears it. */
     GLint uHeadPos, uHeadForward, uHeadRight, uHeadUp, uHeadShape, uHeadGain, uHeadLow, uHeadColor;
     GLint uHeadShadow, uHeadShadowMap[2], uHeadShadowMVP;
+    GLint uUFlip;   /* vec4 (k, on, 0, 0): on = 1 mirrors U to k - u (rstream: an MW race
+                       barrier the race runs the other way round). 0 = off. */
 } RProg;
 
 typedef struct {
@@ -299,6 +301,8 @@ void upload_world_batches_set_normals(WorldBatchUpload *job, float *const *norma
    full framebuffer before the HUD, which stays native resolution. The GPU is
    fill-rate bound, so pixels saved are frame time saved. */
 int  render_scene_begin(int screen_w, int screen_h, float scale);   /* 1 = scaled */
+int  render_native(void);                 /* 3D at 960x544 (default; res720.txt = 720x408) */
+float render_scene_scale(int screen_w);  /* 720 / W, or 1 when native */
 void render_scene_end(const RProg *rp, GpuMesh *quad, int screen_w, int screen_h,
                       float fog_density);
 /* 1 while the 3D frame renders into the scene texture: its framebuffer,
@@ -413,6 +417,7 @@ void   render_carfx_end(void);
    colour = 2 * tex * saturate(SH(N) * (DiffuseMin + DiffuseRange * N.E)).
    Uniforms: uMVP, uEye, uSH0..9, uDMin, uDRange, uTex, uCut, uBlend, uDofW. */
 GLuint render_bone_program(void);
+GLuint render_bone_program_solid(void);   /* the same without the discard; 0 = none */
 
 /* worldnodepth.fx: the Acid particles (aciddraw.c). Attributes aPos 0,
    aUV 1, aColor 3 (normalised bytes); uniforms uMVP, uTex. */

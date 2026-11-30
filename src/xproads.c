@@ -37,7 +37,8 @@ static const float UTURN = 2.35619449f;   /* 135 degrees */
 
 typedef struct { float x, y, z; } V3;
 typedef struct { V3 *p; int n, cap; } Poly;
-typedef struct { Poly pts, simp; int seg, n0, n1; float len; } Lane;   /* len: the MW segment's (>= 1 m) */
+typedef struct { Poly pts, simp; int seg, n0, n1; float len; int na, nb; float oa[6], ob[6]; } Lane;   /* len: the MW segment's (>= 1 m);
+    oa / ob: every traffic lane of the road at its start / end, metres right of this one, left to right (drag routes) */
 typedef struct { int si, j; int tgt, tsi, tj; uint32_t fl; } Link;   /* tgt piece, or -1 and (tsi, tj) */
 
 static uint16_t u16le(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
@@ -106,6 +107,28 @@ static int lane_pos(const Rn *r, int p, int fwd, float *out)
         if (!have || fabsf(x) < fabsf(best)) { best = x; have = 1; }
     }
     *out = best; return have;
+}
+/* every traffic lane of the road, either way (the offsets as lane_pos), up to 6 (a drag
+   race uses the whole road, as MW's: Rockport's drag roads are two lanes each way) */
+static int lane_all(const Rn *r, int p, float *xs)
+{
+    const uint8_t *q = r->pf + (size_t)p * 64;
+    int n = q[0] > 15 ? 15 : q[0], m = q[1], one = m == 0, k = 0;
+    for (int j = 0; j < n && k < 6; j++) {
+        unsigned t = u16le(q + 4 + 4 * j), kind = t & 15;
+        if (kind != 1 && kind != 10) continue;
+        float o = (float)(int16_t)u16le(q + 6 + 4 * j) / 256.0f;
+        xs[k++] = one ? o : j < m ? -o : o;
+    }
+    return k;
+}
+static int fcmp(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return (x > y) - (x < y); }
+/* the offsets right of the lane at x, in its travel frame (rev: it runs node 1 -> node 0) */
+static int lane_rel(const float *xs, int n, float x, int rev, float *o)
+{
+    for (int i = 0; i < n; i++) o[i] = rev ? x - xs[i] : xs[i] - x;
+    qsort(o, (size_t)n, sizeof *o, fcmp);
+    return n;
 }
 static void tri(const int8_t *c, float sgn, V3 fall, V3 *o)
 {
@@ -186,6 +209,15 @@ static int build_graph(const Rn *r, G *g)
             }
             int go = fwd, m0 = n0, m1 = n1;
             if (one && rev) go = !go;
+            {
+                float xa[6], xb[6]; int ka = lane_all(r, pa, xa), kb = lane_all(r, pb, xb);
+                if (!ka) { ka = kb; memcpy(xa, xb, sizeof xa); }
+                if (!kb) { kb = ka; memcpy(xb, xa, sizeof xb); }
+                float ra[6], rb[6];
+                lane_rel(xa, ka, x0, !go, ra); lane_rel(xb, kb, x1, !go, rb);
+                if (go) { ln->na = ka; memcpy(ln->oa, ra, sizeof ra); ln->nb = kb; memcpy(ln->ob, rb, sizeof rb); }
+                else { ln->na = kb; memcpy(ln->oa, rb, sizeof rb); ln->nb = ka; memcpy(ln->ob, ra, sizeof ra); }
+            }
             if (!go) {
                 for (int i = 0, j = ln->pts.n - 1; i < j; i++, j--) { V3 t = ln->pts.p[i]; ln->pts.p[i] = ln->pts.p[j]; ln->pts.p[j] = t; }
                 m0 = n1; m1 = n0;

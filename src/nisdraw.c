@@ -23,8 +23,9 @@ struct NisDraw {
     NdSolid *sol; int nsol;
     GLuint *texs; int ntex;
     GLuint vbo, shadow_tex, shadow_ibo;
-    GLuint prog;
-    GLint uMVP, uEye, uSH[10], uDMin, uDRange, uTex, uCut, uBlend, uDofW;
+    /* U[0]: worldbone with the cut-out discard; U[1]: without (0 = none) */
+    struct { GLuint prog; GLint uMVP, uEye, uSH[10], uDMin, uDRange, uTex, uCut, uBlend, uDofW; } U[2];
+    int nprog;
     float *scratch; int scratch_n;
 };
 
@@ -180,7 +181,9 @@ NisDraw *nisdraw_load(const Nis *n)
         d->sol = (NdSolid *)calloc((size_t)nis_nchars(n), sizeof *d->sol);
     }
     if (!d || !d->texs || !d->sol) { free(b); if (d) { free(d->texs); free(d->sol); free(d); } return NULL; }
-    d->prog = prog;
+    d->U[0].prog = prog;
+    d->U[1].prog = render_bone_program_solid();
+    d->nprog = d->U[1].prog ? 2 : 1;
     N2Tpk tk = n2_tpk_open(b, blen);
     /* every solid a character wears (0x61d050 -> 0x493600 by name hash) */
     for (int i = 0; i < nis_nchars(n); i++) {
@@ -215,15 +218,18 @@ NisDraw *nisdraw_load(const Nis *n)
     glGenBuffers(1, &d->shadow_ibo);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->shadow_ibo);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof fan, fan, GL_STATIC_DRAW);
-    d->uMVP = glGetUniformLocation(prog, "uMVP");
-    d->uEye = glGetUniformLocation(prog, "uEye");
-    for (int i = 0; i < 10; i++) { char nm[8]; snprintf(nm, sizeof nm, "uSH%d", i); d->uSH[i] = glGetUniformLocation(prog, nm); }
-    d->uDMin = glGetUniformLocation(prog, "uDMin");
-    d->uDRange = glGetUniformLocation(prog, "uDRange");
-    d->uTex = glGetUniformLocation(prog, "uTex");
-    d->uCut = glGetUniformLocation(prog, "uCut");
-    d->uBlend = glGetUniformLocation(prog, "uBlend");
-    d->uDofW = glGetUniformLocation(prog, "uDofW");
+    for (int q = 0; q < d->nprog; q++) {
+        GLuint pq = d->U[q].prog;
+        d->U[q].uMVP = glGetUniformLocation(pq, "uMVP");
+        d->U[q].uEye = glGetUniformLocation(pq, "uEye");
+        for (int i = 0; i < 10; i++) { char nm[8]; snprintf(nm, sizeof nm, "uSH%d", i); d->U[q].uSH[i] = glGetUniformLocation(pq, nm); }
+        d->U[q].uDMin = glGetUniformLocation(pq, "uDMin");
+        d->U[q].uDRange = glGetUniformLocation(pq, "uDRange");
+        d->U[q].uTex = glGetUniformLocation(pq, "uTex");
+        d->U[q].uCut = glGetUniformLocation(pq, "uCut");
+        d->U[q].uBlend = glGetUniformLocation(pq, "uBlend");
+        d->U[q].uDofW = glGetUniformLocation(pq, "uDofW");
+    }
     int nsub = 0, nvt = 0;
     for (int k = 0; k < d->nsol; k++) for (int j = 0; j < d->sol[k].nsub; j++) { nsub++; nvt += d->sol[k].sub[j].nv; }
     printf("nisdraw: %d solids (%d slices, %d vertices), %d textures, shadow %s\n",
@@ -290,12 +296,16 @@ int nisdraw_draw(NisDraw *d, const Nis *n, const float V[16], const float PV[16]
     /* the eye and the look direction from the view (column-major) */
     float eye[3], fwd[3] = { -V[2], -V[6], -V[10] };
     for (int c = 0; c < 3; c++) eye[c] = -(V[c * 4] * V[12] + V[c * 4 + 1] * V[13] + V[c * 4 + 2] * V[14]);
-    glUseProgram(d->prog);
-    glUniformMatrix4fv(d->uMVP, 1, GL_FALSE, PV);
-    glUniform3f(d->uEye, eye[0], eye[1], eye[2]);
-    glUniform1i(d->uTex, 0);
-    glUniform1f(d->uBlend, 0.0f);
-    glUniform1f(d->uDofW, render_dof_writes() ? 1.0f : 0.0f);   /* worldbone's depth pass */
+    for (int q = d->nprog - 1; q >= 0; q--) {   /* ends on U[0] */
+        glUseProgram(d->U[q].prog);
+        glUniformMatrix4fv(d->U[q].uMVP, 1, GL_FALSE, PV);
+        glUniform3f(d->U[q].uEye, eye[0], eye[1], eye[2]);
+        glUniform1i(d->U[q].uTex, 0);
+        glUniform1f(d->U[q].uBlend, 0.0f);
+        glUniform1f(d->U[q].uCut, 0.0f);
+        glUniform1f(d->U[q].uDofW, render_dof_writes() ? 1.0f : 0.0f);   /* worldbone's depth pass */
+    }
+    int cur = 0;   /* the program in use */
     glActiveTexture(GL_TEXTURE0);
     glEnable(GL_DEPTH_TEST); glDepthMask(GL_TRUE);
     glDisable(GL_BLEND); glDisable(GL_CULL_FACE);
@@ -326,7 +336,10 @@ int nisdraw_draw(NisDraw *d, const Nis *n, const float V[16], const float PV[16]
         /* the cars' light-list revision: the same key keeps the one cached
            light grid (carfx.c) instead of a rebuild per caller per frame */
         carfx_sh_revision(sh, c.pelvis, fwd, lights, nlights, stride, light_revision);
-        for (int k = 0; k < 10; k++) glUniform4fv(d->uSH[k], 1, sh[k]);
+        for (int q = d->nprog - 1; q >= 0; q--) {
+            if (q != cur) { glUseProgram(d->U[q].prog); cur = q; }
+            for (int k = 0; k < 10; k++) glUniform4fv(d->U[q].uSH[k], 1, sh[k]);
+        }
         /* BlendMatrices x the world object: model -> world per bone */
         for (int k = 0; k < c.nbones; k++) m4mul(c.skin + 16 * k, c.W, bw + 16 * k);
         float *o = d->scratch;
@@ -359,9 +372,11 @@ int nisdraw_draw(NisDraw *d, const Nis *n, const float V[16], const float PV[16]
            characters (Vita only; desktop GL has no such limit) */
         for (int j = 0, first = 0; j < s->nsub; first += s->sub[j].nv, j++) {
             const NdSub *u = &s->sub[j];
-            glUniform4fv(d->uDMin, 1, u->dmin);
-            glUniform4fv(d->uDRange, 1, u->drange);
-            glUniform1f(d->uCut, u->cut ? 1.0f : 0.0f);
+            int q = u->cut || d->nprog < 2 ? 0 : 1;
+            if (q != cur) { glUseProgram(d->U[q].prog); cur = q; }
+            glUniform4fv(d->U[q].uDMin, 1, u->dmin);
+            glUniform4fv(d->U[q].uDRange, 1, u->drange);
+            glUniform1f(d->U[q].uCut, u->cut ? 1.0f : 0.0f);
             glBindTexture(GL_TEXTURE_2D, u->tex);
             bind_stream(d, d->scratch + 8 * (size_t)first, u->nv);
             stream_at(0);
@@ -374,12 +389,14 @@ int nisdraw_draw(NisDraw *d, const Nis *n, const float V[16], const float PV[16]
        (2 x tex x 0.5), blended by the texture's alpha, no depth writes */
     if (d->shadow_tex && drawn) {
         static const float half[4] = { 0.5f, 0.5f, 0.5f, 0.5f }, zero[4] = { 0, 0, 0, 0 }, one[4] = { 1, 1, 1, 1 };
-        glUniform4fv(d->uSH[0], 1, half);
-        for (int k = 1; k < 10; k++) glUniform4fv(d->uSH[k], 1, zero);
-        glUniform4fv(d->uDMin, 1, one);
-        glUniform4fv(d->uDRange, 1, zero);
-        glUniform1f(d->uCut, 0.0f);
-        glUniform1f(d->uBlend, 1.0f);
+        const int q = d->nprog - 1;   /* no cut-outs: the program without the discard */
+        if (q != cur) { glUseProgram(d->U[q].prog); cur = q; }
+        glUniform4fv(d->U[q].uSH[0], 1, half);
+        for (int k = 1; k < 10; k++) glUniform4fv(d->U[q].uSH[k], 1, zero);
+        glUniform4fv(d->U[q].uDMin, 1, one);
+        glUniform4fv(d->U[q].uDRange, 1, zero);
+        glUniform1f(d->U[q].uCut, 0.0f);
+        glUniform1f(d->U[q].uBlend, 1.0f);
         glBindTexture(GL_TEXTURE_2D, d->shadow_tex);
         glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(GL_FALSE);

@@ -809,7 +809,10 @@ static void manager_purge(void) {       /* SpeechManager::PurgeSpeech(0) 8008958
 
 int speech_pull(void *uu, int16_t *mono, int n) {
     (void)uu;
-    if (g_paused || !g_ok) return 0;
+    /* paused / off: silence. The mixer (speech_mix) takes all n samples
+       whatever the return, so leaving the buffer as it was replayed the line's
+       last chunk over and over while the pause menu was up (GitHub #47). */
+    if (g_paused || !g_ok) { if (n > 0) memset(mono, 0, sizeof(int16_t) * (size_t)n); return 0; }
     int got = 0;
     lock();
     while (got < n && g_tail != g_head) {

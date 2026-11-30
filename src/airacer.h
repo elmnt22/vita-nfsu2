@@ -67,6 +67,10 @@ typedef struct {
     float catchup_weight;         /* 0x89e7fc[target]: blob[0x94c + (class + difficulty x 4) x 4] */
     int   event;                  /* 0x89e7a0 the event id */
     int   reversed;               /* 0x89e7a4: the race runs its route backward */
+    /* port (GitHub #47): a World Expansion drag. MW's drag routes bend where
+       UG2's strips run straight, so its AI brakes for the bends and stops
+       after the finish (its route ends at the line). Retail drags: 0. */
+    int   xp_drag;
 } AiRaceSetup;
 AiWorld *aiworld_new(const AiNet *net, const void *blob, unsigned seed);
 void     aiworld_free(AiWorld *w);
@@ -179,6 +183,8 @@ void     airacer_park(AiRacer *r);
 AiRacer *airacer_new_drag_player(AiWorld *w, int slot, const N2Sim *sim, int suv, float half_wid);
 void     airacer_drag_lane(AiRacer *r, int right, int pressed);
 int      airacer_drag_lane_now(const AiRacer *r);
+float    airacer_drag_lat(const AiRacer *r, int tgt);
+void     airacer_set_drag_quick(int on);   /* GitHub #47: quicker player drag lane changes (default on) */
 /* diagnostics: the player's last lane move -- the lane the car was nearest,
    where the plan went, and why a step was refused */
 void     airacer_drag_why(const AiRacer *r, char *buf, int cap);

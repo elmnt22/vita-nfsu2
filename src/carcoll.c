@@ -21,6 +21,9 @@ struct CarColl {
     /* pose the step started from (+0x70 matrix, +0xb0 position, +0xc0 velocity, +0x6c span) */
     float  ppos[3], pR[16], pv[3], span;
     char   name[48];
+    /* hv - com, kept with com by hull_bounds (the same subtractions the
+       support search did per call; native 11-29 perf) */
+    float (*lv)[3]; int lv_ok;
 };
 
 static float dot3(const float *a, const float *b) { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]; }
@@ -198,7 +201,7 @@ CarColl *carcoll_clone(const CarColl *src)
     CarColl *c = (CarColl *)malloc(sizeof *c);
     if (!c) return NULL;
     *c = *src;
-    c->hv = NULL;
+    c->hv = NULL; c->lv = NULL; c->lv_ok = 0;
     if (src->nv > 0 && src->hv) {
         c->hv = (float (*)[3])malloc((size_t)src->nv * sizeof *c->hv);
         if (!c->hv) { free(c); return NULL; }
@@ -209,7 +212,7 @@ CarColl *carcoll_clone(const CarColl *src)
 void carcoll_free(CarColl *c)
 {
     if (!c) return;
-    free(c->hv);
+    free(c->hv); free(c->lv);
     free(c);
 }
 
@@ -217,10 +220,18 @@ int carcoll_vertex_count(const CarColl *c) { return c ? c->nv : 0; }
 float carcoll_radius(const CarColl *c) { return c ? c->rad : 0.0f; }
 
 /* 0x5ae520: bounds of the hull about the centre of mass */
+static void hull_local(CarColl *c)
+{
+    if (!c->lv) c->lv = (float (*)[3])malloc((size_t)c->nv * sizeof *c->lv);
+    c->lv_ok = c->lv != NULL;
+    for (int i = 0; c->lv_ok && i < c->nv; i++)
+        for (int k = 0; k < 3; k++) c->lv[i][k] = c->hv[i][k] - c->com[k];
+}
 static void hull_bounds(CarColl *c, const float com[3])
 {
-    if (c->com[0] == com[0] && c->com[1] == com[1] && c->com[2] == com[2]) return;
+    if (c->com[0] == com[0] && c->com[1] == com[1] && c->com[2] == com[2]) { if (!c->lv_ok) hull_local(c); return; }
     memcpy(c->com, com, 12);
+    hull_local(c);
     float r3 = 0, zmax = 0, zmin = 0, lo[3], hi[3];
     for (int i = 0; i < c->nv; i++) {
         float v[3] = { c->hv[i][0] - com[0], c->hv[i][1] - com[1], c->hv[i][2] - com[2] };
@@ -256,6 +267,13 @@ static int hull_support(const CarColl *c, const float *pos, const float *R, cons
 {
     float db[3] = { dot3(R, d), dot3(R + 4, d), dot3(R + 8, d) };
     int best = 0; float bd = -9.16e36f;
+    if (c->lv_ok) {
+        const float (*lv)[3] = (const float (*)[3])c->lv;
+        for (int i = 0; i < c->nv; i++) {
+            float v = lv[i][0] * db[0] + lv[i][1] * db[1] + lv[i][2] * db[2];
+            if (v > bd) { bd = v; best = i; }
+        }
+    } else
     for (int i = 0; i < c->nv; i++) {
         float v = (c->hv[i][0] - c->com[0]) * db[0] + (c->hv[i][1] - c->com[1]) * db[1] +
                   (c->hv[i][2] - c->com[2]) * db[2];
@@ -804,7 +822,9 @@ static void push_out(const World *W, CPair *p, float t, Contact *k)
 }
 
 /* 0x5b5050 narrowphase + 0x5b4be0 contact time; 1 if touching */
-static int narrow(World *W, int pi, Contact *k)
+/* hit (parallel runs): the crash-time marks are left in it (1 = A, 2 = B) for
+   the caller to apply after the join, in pair order; NULL = applied here */
+static int narrow(World *W, int pi, Contact *k, unsigned char *hit)
 {
     CPair *p = &W->pairs[pi];
     const CarCollCar *A = &W->cars[p->a];
@@ -815,10 +835,16 @@ static int narrow(World *W, int pi, Contact *k)
     if (!(dist <= 0.001f)) return 0;
     p->touch = 1;
     /* +0x140 crash time: walls (0x592ed0), and both cars of a car contact */
-    if (p->b < 0) { if ((W->poly[p->a][p->poly].flags & 2) && !A->ops) n2sim_collision(A->s); }
+    unsigned char h = 0;
+    if (p->b < 0) { if ((W->poly[p->a][p->poly].flags & 2) && !A->ops) h |= 1; }
     else {
-        if (!A->ops) n2sim_collision(A->s);
-        if (!W->cars[p->b].ops) n2sim_collision(W->cars[p->b].s);
+        if (!A->ops) h |= 1;
+        if (!W->cars[p->b].ops) h |= 2;
+    }
+    if (hit) *hit = h;
+    else {
+        if (h & 1) n2sim_collision(A->s);
+        if (h & 2) n2sim_collision(W->cars[p->b].s);
     }
     if (!(dist <= 1e-5f)) return 1;                       /* touching now: t = 0 */
     float span = A->c->span;
@@ -1279,6 +1305,105 @@ int carcoll_car_pairs(int (*ab)[2], float *dist, int *touch, int max)
 
 static int g_prop_world_cap = 1000;
 void carcoll_set_prop_world_cap(int cap) { g_prop_world_cap = cap; }
+/* native 11-29 (hw1129s7): a run with ~15 live props re-tested ~220 prop
+   pairs at ~80 us (bisection + push-out of props resting a little inside the
+   ground), 10-30 ms in one run. Past the budget the prop-only pairs wait for
+   the next tick, as the world cap's do; anything with a car stays exact. */
+static float g_prop_budget_ms;
+static long g_prop_skipped;
+void carcoll_set_prop_budget(float ms) { g_prop_budget_ms = ms; }
+static int pair_propish(const World *W, const CPair *p)
+{
+    return W->cars[p->a].ops && (p->b < 0 || W->cars[p->b].ops);
+}
+
+/* native 11-29 (hw1129s8): cars scraping walls re-narrowed 50-270 pairs a run
+   at 90-175 us each (contact-time bisection + push-out), 12-22 ms. The
+   narrows of one pass are independent (each touches only its own pair; the
+   bodies and polygons are read-only until the next resolve), so a pass of
+   several runs on the parallel-for (cores 0-2). The contacts go into the list
+   and the crash-time marks are applied afterwards in pair order, as the
+   serial loop does: the results are the same. Opt-in: ccpar.txt /
+   OPENUG2_CCPAR. */
+extern void vita_parallel_for(int n, void (*fn)(int i, void *ctx), void *ctx);
+extern int vita_parallel_pending(void);
+typedef struct { World *W; const int *idx; Contact *k; int *ok; unsigned char *hit; Uint64 *dt; } NarrowJob;
+static void narrow_job(int j, void *ctx)
+{
+    NarrowJob *J = (NarrowJob *)ctx;
+    Uint64 t0 = SDL_GetPerformanceCounter();
+    J->hit[j] = 0;
+    J->ok[j] = narrow(J->W, J->idx[j], &J->k[j], &J->hit[j]);
+    J->dt[j] = SDL_GetPerformanceCounter() - t0;
+}
+static int g_cc_par = -1, g_cc_check = -1;
+/* the switch files, once (from the track setup, not inside a frame's run) */
+void carcoll_read_switches(void)
+{
+    if (g_cc_par >= 0) return;
+    /* opt-in (hw1129s13): big re-narrows ran 2x faster, but small passes
+       waited for the workers to wake and the race got worse (1.1% frames
+       over 34 ms against 0.3% serial) */
+    FILE *f = fopen("ux0:data/NFSU2/ccpar.txt", "rb");
+    g_cc_par = f || getenv("OPENUG2_CCPAR");
+    if (f) fclose(f);
+    printf("contacts: narrow passes %s\n", g_cc_par ? "on the parallel-for (cores 0-2, ccpar.txt)" : "serial");
+    f = fopen("ux0:data/NFSU2/cccheck.txt", "rb");
+    g_cc_check = f || getenv("OPENUG2_CCCHECK");
+    if (f) fclose(f);
+    if (g_cc_check) printf("contacts: parallel narrow passes checked against serial\n");
+}
+static long g_cc_par_passes, g_cc_par_narrows;
+#define CC_PAR_MIN 4   /* fewer narrows than this: not worth waking the workers */
+/* *prop_used: the time of the prop-only pairs' narrows is added to it */
+static void narrow_pass(World *W, const int *idx, int cnt, Contact *list, int *nl, Uint64 *prop_used)
+{
+    if (g_cc_par < 0) carcoll_read_switches();
+    /* the traffic steps' async work still out: serial, not a wait for it
+       (hw1129s9: 4-pair passes waited 5-15 ms inside the parallel-for's join) */
+    if (!g_cc_par || cnt < CC_PAR_MIN || vita_parallel_pending()) {
+        for (int j = 0; j < cnt; j++) {
+            Contact c;
+            int pp = prop_used && pair_propish(W, &W->pairs[idx[j]]);
+            Uint64 n0 = pp ? SDL_GetPerformanceCounter() : 0;
+            if (narrow(W, idx[j], &c, NULL)) insert_contact(list, nl, &c);
+            if (pp) *prop_used += SDL_GetPerformanceCounter() - n0;
+        }
+        return;
+    }
+    static Contact k[MAXPAIR]; static int ok[MAXPAIR]; static unsigned char hit[MAXPAIR]; static Uint64 dt[MAXPAIR];
+    /* cccheck.txt / OPENUG2_CCCHECK: every parallel pass also runs serial
+       first and the pair states + contact lists are compared bit for bit */
+    int check = g_cc_check; static long chk_pass, chk_bad;
+    static CPair pb0[MAXPAIR], pb1[MAXPAIR]; static Contact lb0[MAXPAIR], lb1[MAXPAIR]; int nl1 = 0;
+    if (check) {
+        memcpy(pb0, W->pairs, (size_t)W->npairs * sizeof *pb0);
+        memcpy(lb0, list, (size_t)*nl * sizeof *lb0);
+        int nl0 = *nl;
+        for (int j = 0; j < cnt; j++) { Contact c; if (narrow(W, idx[j], &c, NULL)) insert_contact(lb0, &nl0, &c); }
+        memcpy(pb1, W->pairs, (size_t)W->npairs * sizeof *pb1);
+        memcpy(lb1, lb0, (size_t)nl0 * sizeof *lb1); nl1 = nl0;
+        memcpy(W->pairs, pb0, (size_t)W->npairs * sizeof *pb0);   /* back to before */
+    }
+    NarrowJob J = { W, idx, k, ok, hit, dt };
+    vita_parallel_for(cnt, narrow_job, &J);
+    g_cc_par_passes++; g_cc_par_narrows += cnt;
+    for (int j = 0; j < cnt; j++) {
+        if (prop_used && pair_propish(W, &W->pairs[idx[j]])) *prop_used += dt[j];
+        if (!ok[j]) continue;
+        const CPair *p = &W->pairs[idx[j]];
+        if (hit[j] & 1) n2sim_collision(W->cars[p->a].s);
+        if (hit[j] & 2) n2sim_collision(W->cars[p->b].s);
+        insert_contact(list, nl, &k[j]);
+    }
+    if (check) {
+        chk_pass++;
+        int bad = *nl != nl1 || memcmp(list, lb1, (size_t)nl1 * sizeof *lb1)
+                  || memcmp(W->pairs, pb1, (size_t)W->npairs * sizeof *pb1);
+        if (bad && ++chk_bad <= 5) printf("contacts: CHECK MISMATCH pass %ld (%d narrows, lists %d/%d)\n", chk_pass, cnt, *nl, nl1);
+        if (!(chk_pass % 2000)) printf("contacts: check %ld parallel passes, %ld mismatches\n", chk_pass, chk_bad);
+    }
+}
 
 int carcoll_run_all(CarCollCar *cars, int n, WColl *w, CarCollHit *hits, int maxhits,
                     CarCollWake wake, void *user)
@@ -1301,10 +1426,15 @@ int carcoll_run_all(CarCollCar *cars, int n, WColl *w, CarCollHit *hits, int max
     W.pos = (const float (*)[3])bpos;
     for (int i = 0; i < n; i++) broadphase(&W, i);
     Uint64 c1 = SDL_GetPerformanceCounter();
+    Uint64 pb_used = 0, pb_max = g_prop_budget_ms > 0
+        ? (Uint64)((double)g_prop_budget_ms * (double)SDL_GetPerformanceFrequency() / 1000.0) : 0;
+#define PB_OVER(p) (pb_max && pb_used > pb_max && pair_propish(&W, (p)))
+    static int nidx[MAXPAIR]; int ncnt = 0;
     for (int i = 0; i < W.npairs; i++) {
-        Contact k;
-        if (narrow(&W, i, &k)) insert_contact(list, &nl, &k);
+        if (PB_OVER(&pairs[i])) { g_prop_skipped++; continue; }
+        nidx[ncnt++] = i;
     }
+    narrow_pass(&W, nidx, ncnt, list, &nl, pb_max ? &pb_used : NULL);
     Uint64 c2 = SDL_GetPerformanceCounter();
     int iters = 0, it_world = 0, it_prop = 0, it_car = 0, it_pw = 0;
     /* P8 11-20: the resolve loop split (the impulse + rewind/advance, the moved
@@ -1321,6 +1451,11 @@ int carcoll_run_all(CarCollCar *cars, int n, WColl *w, CarCollHit *hits, int max
             for (int i = 1; i < nl; i++) list[i - 1] = list[i];
             nl--; iters--; continue;
         }
+        if (PB_OVER(p)) {   /* the prop budget is spent: as the cap above */
+            for (int i = 1; i < nl; i++) list[i - 1] = list[i];
+            nl--; iters--; g_prop_skipped++; continue;
+        }
+        int pp_res = pb_max && pair_propish(&W, p);
         if (p->b < 0 && cars[p->a].ops) it_pw++;
         if (p->b < 0) it_world++; else if (cars[p->a].ops || cars[p->b].ops) it_prop++; else it_car++;
         Uint64 r0 = SDL_GetPerformanceCounter();
@@ -1328,6 +1463,7 @@ int carcoll_run_all(CarCollCar *cars, int n, WColl *w, CarCollHit *hits, int max
             done++;
         Uint64 r1 = SDL_GetPerformanceCounter();
         rl_res += r1 - r0;
+        if (pp_res) pb_used += r1 - r0;
         p->count++;
         /* 0x5af090: drop the contacts of the moved cars, look for new
            neighbours (0x5b23b0) and test their pairs again, under 2 tries */
@@ -1347,14 +1483,16 @@ int carcoll_run_all(CarCollCar *cars, int n, WColl *w, CarCollHit *hits, int max
         if (mb >= 0) broadphase(&W, mb);
         Uint64 b1 = SDL_GetPerformanceCounter();
         rl_bp += b1 - b0;
+        ncnt = 0;
         for (int i = 0; i < W.npairs; i++) {
             const CPair *q = &pairs[i];
             int touches = q->a == ma || q->b == ma || (mb >= 0 && (q->a == mb || q->b == mb));
             if (!touches || q->count >= 2) continue;       /* DAT_802084 */
-            Contact c2;
+            if (PB_OVER(q)) { g_prop_skipped++; continue; }
             rl_narrows++;
-            if (narrow(&W, i, &c2)) insert_contact(list, &nl, &c2);
+            nidx[ncnt++] = i;
         }
+        narrow_pass(&W, nidx, ncnt, list, &nl, pb_max ? &pb_used : NULL);
         rl_nr += SDL_GetPerformanceCounter() - b1;
         (void)first;
     }
@@ -1382,11 +1520,14 @@ int carcoll_run_all(CarCollCar *cars, int n, WColl *w, CarCollHit *hits, int max
             }
         }
         if (n > 1 && ++runs >= 1200) {
-            printf("contacts over %ld runs: broadphase %.3f (world %.3f) narrow %.3f resolve %.3f ms/run, %.1f pairs, %.2f resolves (%d bodies)\n",
-                   runs, tb / runs, tw / runs, tn / runs, tr / runs, (double)pairs_sum / runs, (double)iters_sum / runs, n);
-            tb = tn = tr = tw = 0; runs = pairs_sum = iters_sum = 0;
+            printf("contacts over %ld runs: broadphase %.3f (world %.3f) narrow %.3f resolve %.3f ms/run, %.1f pairs, %.2f resolves (%d bodies), prop budget %.1f ms skipped %ld, parallel passes %ld (%ld narrows)\n",
+                   runs, tb / runs, tw / runs, tn / runs, tr / runs, (double)pairs_sum / runs, (double)iters_sum / runs, n,
+                   g_prop_budget_ms, g_prop_skipped, g_cc_par_passes, g_cc_par_narrows);
+            tb = tn = tr = tw = 0; runs = pairs_sum = iters_sum = 0; g_prop_skipped = 0;
+            g_cc_par_passes = g_cc_par_narrows = 0;
         }
     }
+#undef PB_OVER
     g_npairs = W.npairs;
     return done;                                           /* impulses applied */
 }

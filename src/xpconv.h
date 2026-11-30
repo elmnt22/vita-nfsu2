@@ -76,7 +76,7 @@ typedef struct { long races, events, circuits, sprints, drags, drifts, fallback,
 /* the race events' own version (ROUTES<region>/evver.txt, written last by xp_events): an
    older set is made again from the raw files -- the city's translation stays (WW2 11-22:
    2 = routes without U-turns; event ids unchanged) */
-#define XP_EVENTS_VERSION 2
+#define XP_EVENTS_VERSION 3
 int xp_events_current(const char *routes_dir);
 /* a millisecond clock for xp_events' step times (the game sets SDL_GetTicks; NULL: none) */
 extern unsigned (*xp_ticks)(void);

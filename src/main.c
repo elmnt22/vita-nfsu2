@@ -1966,6 +1966,11 @@ static int capture_frame_png(const char *path, int width, int height) {
         return 0;
     }
     glReadPixels(0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, pixels);
+#ifdef __vita__
+    /* the Vita's read comes back blue-first: hwshot PNGs had red and blue
+       swapped (orange streetlights blue, blue sky brown) */
+    for (size_t i = 0; i + 2 < bytes; i += 3) { unsigned char t = pixels[i]; pixels[i] = pixels[i + 2]; pixels[i + 2] = t; }
+#endif
     for (int y = 0; y < height; y++)
         memcpy(flipped + (size_t)y * (size_t)width * 3,
                pixels + (size_t)(height - 1 - y) * (size_t)width * 3,
@@ -7290,6 +7295,7 @@ static int rt_test_laps(int laps) {
     if (t > 0 && laps > 1 && laps != t) { printf("test laps: %d instead of %d%c", t, laps, 10); return t; }
     return laps;
 }
+static int g_rt_xp_drag;   /* AiRaceSetup.xp_drag of the race running (GitHub #47) */
 static int rt_start_ai(const char *routes_path, const char *paths_path, const char *trackpos_path,
                        int ev, int circuit, int klass, int suv, const int *skill, int laps)
 {
@@ -7341,6 +7347,14 @@ static int rt_start_ai(const char *routes_path, const char *paths_path, const ch
     su.reversed = g_rt_reverse;
     su.drift = g_rt.drift;
     su.drag = g_rt.drag;                    /* 0x89e7d8 */
+    {   /* a World Expansion drag (ROUTESL2RA / ROUTESL5RA): airacer.h xp_drag */
+        const char *rd = routes_path ? strstr(routes_path, "ROUTES") : NULL;
+        char st[16] = "STREAM";
+        if (rd && strlen(rd) >= 10) { memcpy(st + 6, rd + 6, 4); st[10] = 0; } else rd = NULL;
+        su.xp_drag = g_rt.drag && rd && xpcity_is_city(st);
+        g_rt_xp_drag = su.xp_drag;
+        if (su.xp_drag) printf("race: World Expansion drag: the AI brakes for bends and stops after the finish%c", 10);
+    }
     su.streetx = g_rt.rtype == AIRACE_STREETX;   /* 0x89e7e3 */
     {
         int pclass = g_n2rec_ok ? perf_class(perf_rating(g_n2rec)) : 3;
@@ -12820,6 +12834,10 @@ static void rt_step_batch(RtStepBatch *b)
 static void rt_drag_crash(int me, float j, const char *what) {
     if (me < 0 || me > g_rt.n) return;
     int k = me == g_rt.n ? 0 : me + 1;
+    /* port (GitHub #47): a World Expansion drag's route ends at the line
+       (retail's run on past it), so a finished car braking into the road's
+       next bend is no crash -- its result is in */
+    if (g_rt_xp_drag && g_rt.ent[k].place > 0) return;
     N2State ms;
     n2sim_state(me == g_rt.n ? g_n2 : g_rt.car[me].s, &ms);
     if (j > 40.0f) j = 40.0f;                                   /* 0x7a1858 */
@@ -12828,7 +12846,9 @@ static void rt_drag_crash(int me, float j, const char *what) {
     if (as->c) acid_damage_visible(as->c, 1);
     if (!g_rt.totalled[k]) {
         g_rt.totalled[k] = 1;
-        printf("race: %s totalled (%s, impulse %.1f, up %.2f)%c", k ? g_rt.opp[k - 1].name : "player", what, j, ms.rot[8], 10);
+        printf("race: %s totalled (%s, impulse %.1f, up %.2f) at (%.0f, %.0f, %.1f) %.0f km/h%c", k ? g_rt.opp[k - 1].name : "player",
+               what, j, ms.rot[8], ms.pos[0], ms.pos[1], ms.pos[2],
+               sqrtf(ms.vel[0] * ms.vel[0] + ms.vel[1] * ms.vel[1]) * 3.6f, 10);
     }
 }
 static int rt_tick(int racing, float player_half_len, float player_half_wid)
@@ -12957,6 +12977,12 @@ static int rt_tick(int racing, float player_half_len, float player_half_wid)
         /* the DragController (0x4299c0) on the player's car: the AI steers
            along the lane the lane-change buttons pick (0x4102b0) */
         if (!g_rt.pdrag) {
+            {   /* GitHub #47: quick lane changes unless ux0:data/NFSU2/dragslow.txt */
+                FILE *sf = fopen("ux0:data/NFSU2/dragslow.txt", "rb");
+                airacer_set_drag_quick(!sf);
+                if (sf) fclose(sf);
+                printf("drag race: lane changes %s%c", sf ? "retail (dragslow.txt)" : "quick", 10);
+            }
             g_rt.pdrag = airacer_new_drag_player(g_rt.w, 0, g_n2, g_rt.psuv, player_half_wid);
             if (g_rt.pdrag) { airacer_set_racer(g_rt.pdrag, 0, 1); printf("drag race: player DragController on the car%c", 10); }
         }
@@ -12978,6 +13004,19 @@ static int rt_tick(int racing, float player_half_len, float player_half_wid)
             N2Controls dc;
             airacer_frame(g_rt.pdrag, wdt, &dc);
             if (cap_now) { airacer_drag_why(g_rt.pdrag, why0, sizeof why0); cap_now = 0; }
+            {   /* the press's response: the car's offset from the lane planned, every 0.1 s for 1.2 s */
+                static int tr_t0 = -1000, tr_n;
+                static float tr[12], tg[12], ts[12];
+                if (g_rt.ticks == pt0) { tr_t0 = pt0; tr_n = 0; }
+                int dt_ = g_rt.ticks - tr_t0;
+                if (tr_n < 12 && dt_ > 0 && dt_ % 6 == 0) { ts[tr_n] = (float)(short)g_n2_dsteer * (360.0f / 65536.0f); tg[tr_n] = airacer_drag_lat(g_rt.pdrag, 1); tr[tr_n++] = airacer_drag_lat(g_rt.pdrag, 0); }
+                if (tr_n == 12) {
+                    printf("drag lane response (m off the lane, 0.1 s steps):");
+                    for (int k = 0; k < 12; k++) printf(" %.2f/%.2f/%.1f", tr[k], tg[k], ts[k]);
+                    printf("%c", 10);
+                    tr_n = 13;
+                }
+            }
             if (pend >= 0 && g_rt.ticks - pt0 == 36) {
                 int l1 = airacer_drag_lane_now(g_rt.pdrag);
                 char why1[256];
@@ -27269,7 +27308,7 @@ int main(int argc, char **argv) {
 
         glViewport(0, 0, W, H);
 #ifdef __vita__
-        render_scene_begin(W, H, 720.0f / (float)W);   /* 3D at 720x408 (no-op when the display already is) */
+        render_scene_begin(W, H, render_scene_scale(W));   /* 3D at 720x408 (no-op when the display already is) */
 #endif
         /* the sky is cleared to the fog colour: distant geometry dissolves
            into exactly what the horizon shows */
@@ -27676,9 +27715,11 @@ int main(int argc, char **argv) {
                     pf_detail.road_reflection_updated = 1;
                     static int refl_logged;
                     if (!refl_logged++) printf("road reflection: first frame, %d world draws\n", rdraws);
+                    {   static long rsum; static int rn;   /* side-view cost, every 300 updates */
+                        rsum += rdraws; if (++rn == 300) { printf("road reflection: %.1f world draws per update\n", rsum / 300.0); rsum = rn = 0; } }
                 }
                 pf_refl_end(W, H);
-                render_scene_begin(W, H, 720.0f / (float)W);
+                render_scene_begin(W, H, render_scene_scale(W));
             }
             /* The garage floor reflection (view 4): 0x5cab15's reflection view with
                g_RoadReflectionEnable > 1 renders the FE's HandleRender(view, 1) (room_draw_mirror)
@@ -27765,7 +27806,7 @@ int main(int argc, char **argv) {
                         if (!rr_logged++) printf("garage floor reflection: first frame\n");
                     }
                     pf_refl_end(W, H);
-                    render_scene_begin(W, H, 720.0f / (float)W);
+                    render_scene_begin(W, H, render_scene_scale(W));
 #ifdef OPENUG2_SIM_PRE_H
                     if (rr_cost) {
                         glFinish();
@@ -27926,7 +27967,7 @@ int main(int argc, char **argv) {
                     if (rvm_log++ % 600 == 0) printf("rear-view mirror: %d world draws, %d cars\n", mdraws, mcars);
                 }
                 render_rvm_end(W, H);
-                render_scene_begin(W, H, 720.0f / (float)W);
+                render_scene_begin(W, H, render_scene_scale(W));
 #ifdef OPENUG2_SIM_PRE_H
                 if (rvm_cost) {
                     glFinish();
@@ -27948,7 +27989,35 @@ int main(int argc, char **argv) {
             render_env_use_static(g_showroom && g_room_envmap);   /* the garage's fixed cube */
             int env_wanted = render_carfx_enabled() && world2 && g_dbg.show_track &&
                              (g_showroom ? g_room_n > 0 && !g_room_envmap : race_state != 3 && VITA_PROBE(11));
-            if (env_wanted && !(catchup && !g_showroom) && (!refl_wanted || (refl_tick & 1) == 0 || refl_every)) {
+            /* GPU behind (perf review 11-28 C): a face costs ~2.3 ms of GPU at
+               native res; when last frame's 3D + post work already came to
+               24 ms (+ the ~6 ms display scene = the 30 fps budget), this
+               frame keeps the cube as it is -- at most 3 frames in a row, so
+               every face still refreshes. noenvskip.txt / OPENUG2_NOENVSKIP:
+               off. */
+            int env_gpu_skip = 0;
+#ifdef __vita__
+            {   extern float vita_gx_main_ms(void);
+                static int es_on = -1, es_run, es_n, es_frames;
+                if (es_on < 0) {
+                    FILE *ef = fopen("ux0:data/NFSU2/noenvskip.txt", "rb");
+                    es_on = !ef && !getenv("OPENUG2_NOENVSKIP");
+                    if (ef) fclose(ef);
+                    printf("car environment: %s\n", es_on ? "face skipped while the GPU is behind (24 ms 3D)"
+                                                          : "face every update (noenvskip.txt)");
+                }
+                float gms = vita_gx_main_ms();
+                int due = env_wanted && !(catchup && !g_showroom) && (!refl_wanted || (refl_tick & 1) == 0 || refl_every);
+                if (due && es_on && !g_showroom && gms > 24.0f && es_run < 3) env_gpu_skip = 1;
+                if (due) es_run = env_gpu_skip ? es_run + 1 : 0;   /* runs of skipped due faces */
+                es_n += env_gpu_skip;
+                if (++es_frames >= 600) {
+                    if (es_n) printf("car environment: %d of 600 frames kept the cube (GPU behind)\n", es_n);
+                    es_n = es_frames = 0;
+                }
+            }
+#endif
+            if (env_wanted && !env_gpu_skip && !(catchup && !g_showroom) && (!refl_wanted || (refl_tick & 1) == 0 || refl_every)) {
                 float fc[3] = { g_dbg.fog_r, g_dbg.fog_g, g_dbg.fog_b };
                 int face = env_face; env_face = (env_face + 1) % 6;
                 if (pf_env_begin(face, fc)) {
@@ -27982,7 +28051,7 @@ int main(int argc, char **argv) {
                         if (cull) glEnable(GL_CULL_FACE);
                         vita_use_lite(0);
                         pf_env_end(W, H);
-                        render_scene_begin(W, H, 720.0f / (float)W);
+                        render_scene_begin(W, H, render_scene_scale(W));
                         goto env_done;
                     }
                     if (nsky && face != 5) {
@@ -28005,6 +28074,9 @@ int main(int argc, char **argv) {
                     glUniform1f(rp.uFogDensity, g_dbg.fog_density);
                     glUniform1f(rp.uVColor, g_dbg.vcolor);
                     float eplanes[6][4]; world_view_planes(MVPe, eplanes);
+                    /* retail's env cube sees 64 m (EnvMapScreenZ, GC 0x8046e940); 120 m with noauxflags.txt */
+                    extern int rs_auxflags(void);
+                    const float ereach = rs_auxflags() ? 64.0f : 120.0f;
                     GLuint elast = (GLuint)-1; int edraws = 0;
                     for (int q = 0; q < ncand && edraws < 50; q++) {
                         const N2Batch *b = &wbatch[NEAR_K(q)];
@@ -28013,7 +28085,7 @@ int main(int argc, char **argv) {
                                  : eye[0] > b->bbox_max[0] ? eye[0]-b->bbox_max[0] : 0.0f;
                         float dy = eye[1] < b->bbox_min[1] ? b->bbox_min[1]-eye[1]
                                  : eye[1] > b->bbox_max[1] ? eye[1]-b->bbox_max[1] : 0.0f;
-                        if (dx*dx + dy*dy > 120.0f * 120.0f) continue;
+                        if (dx*dx + dy*dy > ereach * ereach) continue;
                         if (!world_box_in_view(eplanes, b->bbox_min, b->bbox_max)) continue;
                         if (b->tex != elast) {
                             if (b->tex) { glUniform1f(uUseTex, 1.0f); glBindTexture(GL_TEXTURE_2D, b->tex); }
@@ -28035,7 +28107,7 @@ int main(int argc, char **argv) {
                                          : eye[0] > b->bbox_max[0] ? eye[0]-b->bbox_max[0] : 0.0f;
                                 float dy = eye[1] < b->bbox_min[1] ? b->bbox_min[1]-eye[1]
                                          : eye[1] > b->bbox_max[1] ? eye[1]-b->bbox_max[1] : 0.0f;
-                                if (dx*dx + dy*dy > 120.0f * 120.0f) continue;
+                                if (dx*dx + dy*dy > ereach * ereach) continue;
                                 if (!world_box_in_view(eplanes, b->bbox_min, b->bbox_max)) continue;
                                 if (b->drawmode != lastm) {
                                     glBlendFunc(GL_SRC_ALPHA, b->drawmode == N2_DRAW_ADD ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
@@ -28057,7 +28129,7 @@ int main(int argc, char **argv) {
                         ac.rp = &rp; ac.MVP = MVPe; ac.cam = eye; ac.look = flook;
                         ac.hfov43 = 1.5707963f;
                         ac.planes = (const float (*)[4])eplanes;
-                        ac.aux = 1; ac.reach = 120.0f; ac.minz = -1e30f; ac.minh = 0.0f;
+                        ac.aux = 1; ac.reach = ereach; ac.minz = -1e30f; ac.minh = 0.0f;
                         ac.pix = 0.25f; ac.max_draws = 120;
                         edraws += rstream_draw(&ac);
                         glUniformMatrix4fv(uMVP, 1, GL_FALSE, MVPe); render_model(&rp, NULL);
@@ -28080,11 +28152,13 @@ int main(int argc, char **argv) {
                     if (cull) glEnable(GL_CULL_FACE);
                     vita_use_lite(0);
                     static int env_logged;
+                    {   static long esum; static int en;
+                        esum += edraws; if (++en == 300) { printf("car environment: %.1f world draws per face\n", esum / 300.0); esum = en = 0; } }
                     if (env_logged < 6) { env_logged++;
                         printf("car environment face %d: %d world draws\n", face, edraws); }
                 }
                 pf_env_end(W, H);
-                render_scene_begin(W, H, 720.0f / (float)W);
+                render_scene_begin(W, H, render_scene_scale(W));
             }
             env_done:
             WT_MARK(9);
@@ -30413,6 +30487,53 @@ int main(int argc, char **argv) {
 #endif
                 const short *rord = car_draw_order(draw_gpu, draw_scene->meshes, draw_nmesh,
                                                    draw_mapkey, draw_maptex, draw_mapmode, draw_nmap);
+                /* perf review D 5: back faces culled on rival / traffic bodies
+                   as on the player's (car_cull); the mirrored brake parts stay
+                   two-sided. noaicull.txt / OPENUG2_NOAICULL: two-sided. */
+                static int aicull = -1;
+                if (aicull < 0) {
+                    FILE *af = fopen("ux0:data/NFSU2/noaicull.txt", "rb");
+                    aicull = !af && !getenv("OPENUG2_NOAICULL") && g_dbg.car_cull;
+                    if (af) fclose(af);
+                    printf("rival / traffic cars: %s\n", aicull ? "back faces culled" : "two-sided (noaicull.txt)");
+                }
+                if (aicull) { glEnable(GL_CULL_FACE); glCullFace(GL_BACK); }
+#ifdef OPENUG2_SIM_PRE_H
+                {   /* test aid OPENUG2_WINDCHECK: once per model, the share of drawn body
+                       triangles (by area) whose winding faces away from their vertex
+                       normals, i.e. that back-face culling would remove while facing out */
+                    static const void *seen[256]; static int nseen;
+                    int fresh = getenv("OPENUG2_WINDCHECK") != NULL;
+                    for (int q = 0; fresh && q < nseen; q++) if (seen[q] == draw_scene) fresh = 0;
+                    if (fresh && nseen < 256) {
+                        seen[nseen++] = draw_scene;
+                        double aall = 0, abad = 0; int nm = 0, nn = 0;
+                        for (int i = 0; i < draw_nmesh; i++) {
+                            const N2Mesh *m = &draw_scene->meshes[i];
+                            int c = draw_gpu[i].cat;
+                            if (m->car_mount == N2_MOUNT_WHEEL || c == N2_CAR_GLASS ||
+                                m->car_mount == N2_MOUNT_FRONT_BRAKE || m->car_mount == N2_MOUNT_REAR_BRAKE) continue;
+                            if (!m->verts || !m->idx) continue;
+                            if (!m->authored_normals) { nn++; continue; }
+                            const float *P = m->verts, *N = m->verts + 5 * m->nverts;
+                            nm++;
+                            for (int t = 0; t + 2 < m->nidx; t += 3) {
+                                int a = m->idx[t], b = m->idx[t + 1], d = m->idx[t + 2];
+                                if (a >= m->nverts || b >= m->nverts || d >= m->nverts) continue;
+                                float e1[3], e2[3], g[3];
+                                for (int k = 0; k < 3; k++) { e1[k] = P[5*b+k] - P[5*a+k]; e2[k] = P[5*d+k] - P[5*a+k]; }
+                                g[0] = e1[1]*e2[2]-e1[2]*e2[1]; g[1] = e1[2]*e2[0]-e1[0]*e2[2]; g[2] = e1[0]*e2[1]-e1[1]*e2[0];
+                                float ar = sqrtf(g[0]*g[0]+g[1]*g[1]+g[2]*g[2]);
+                                float nv = 0;
+                                for (int k = 0; k < 3; k++) nv += g[k] * (N[3*a+k] + N[3*b+k] + N[3*d+k]);
+                                aall += ar; if (nv < 0) abad += ar;
+                            }
+                        }
+                        printf("windcheck: model %p (%s): %d meshes with normals, %d without: %.2f%% of area wound inward\n",
+                               (const void *)draw_scene, tv ? "car switch" : "opponent", nm, nn, aall > 0 ? 100.0 * abad / aall : -1.0);
+                    }
+                }
+#endif
                 for (int oi = 0; oi < draw_nmesh; oi++) {
                     int i = rord ? rord[oi] : oi;
                     if (mlead && mlead[i] == -1) continue;   /* drawn with its group */
@@ -30483,11 +30604,13 @@ int main(int argc, char **argv) {
                     render_carfx_part(draw_gpu[i].car_material, c);
                     if (mount==N2_MOUNT_FRONT_BRAKE || mount==N2_MOUNT_REAR_BRAKE) {
                         int first=mount==N2_MOUNT_FRONT_BRAKE?0:2;
+                        if (aicull) glDisable(GL_CULL_FACE);   /* one side mirrors Y */
                         for(int w=first;w<first+2;w++){float MB[16];mat_mul(AIWheelMVP,aiBrakeT[w],MB);
                             glUniformMatrix4fv(uMVP,1,GL_FALSE,MB);
                             render_model(&rp,aiBrakeWorld[w]);
                             render_wheel_mesh(&rp,&draw_gpu[i],tex,texmode);g_dbg.drawn++;}
                         pf_body_binds += 4; /* bind and restore per wheel */
+                        if (aicull) glEnable(GL_CULL_FACE);
                         glUniformMatrix4fv(uMVP,1,GL_FALSE,AIMVPc);
                         render_model(&rp,AIModel);
                     } else {
@@ -30497,6 +30620,7 @@ int main(int argc, char **argv) {
                         g_dbg.drawn++;
                     }
                 }
+                if (aicull) glDisable(GL_CULL_FACE);
                 ads_t[2] = SDL_GetPerformanceCounter();
                 if (pf_rival_body) {
                     pf_detail.rival_body += ads_t[2] - pf_rival_begin;
@@ -31340,6 +31464,25 @@ int main(int argc, char **argv) {
                player's tick near Bayview's (hwxp6: 2.0-2.3 ms vs 1.0) */
             smk_set_live_cap(g_bey_xp ? 16 : 32);
             carcoll_set_prop_world_cap(g_bey_xp ? 4 : 1000);   /* hwxp6: 20-resolve passes of 15-22 ms */
+            {   /* native 11-29 (hw1129s7): prop-only contact work 1.5 ms a run in
+                   the expansion cities; noprobudget.txt / OPENUG2_NOPROPBUDGET: none */
+                static int off = -1;
+                if (off < 0) {
+                    FILE *pf = fopen("ux0:data/NFSU2/noprobudget.txt", "rb");
+                    off = pf || getenv("OPENUG2_NOPROPBUDGET");
+                    if (pf) fclose(pf);
+                    carcoll_read_switches();
+                }
+                static int pb_was = -1; int pb_on = g_bey_xp && !off;
+                static float pb_ms = -1;   /* OPENUG2_PROPBUDGET=ms: test aid (the sim is ~50x the Vita) */
+                if (pb_ms < 0) pb_ms = getenv("OPENUG2_PROPBUDGET") ? (float)atof(getenv("OPENUG2_PROPBUDGET")) : 1.5f;
+                carcoll_set_prop_budget(pb_on ? pb_ms : 0.0f);
+                if (pb_on != pb_was) {
+                    if (pb_on) printf("contacts: prop-only work %.3f ms a run\n", pb_ms);
+                    else printf("contacts: prop-only work not limited\n");
+                }
+                pb_was = pb_on;
+            }
             beyond_events_select(g_bey_xp ? xpcity_region(trackname) : NULL);
             g_bey_roam = ((beyond_enabled() && beyond_is_track(trackname)) || g_bey_xp) && race_state == 1 && !RT_RACE && !g_fe && !g_shop;
             g_bey_scene = &scene;
@@ -33465,6 +33608,21 @@ int main(int argc, char **argv) {
             savenote_draw(dataroot, sw, sh);   /* "Save complete." in the corner (port addition, after the photos) */
         }
 #ifdef __vita__
+        {   /* hwshot.txt (test runs): the finished frame as a PNG at a few world
+               frames, to check render-target changes on the hardware. Each
+               capture stalls for the GPU and the write (one long frame). */
+            static int hs_on = -1;
+            if (hs_on < 0) { FILE *hf = fopen("ux0:data/NFSU2/hwshot.txt", "rb"); hs_on = hf != NULL; if (hf) fclose(hf); }
+            static const unsigned hs_at[] = { 150, 330, 900, 2400, 4800 };
+            for (int q = 0; hs_on && q < (int)(sizeof hs_at / sizeof *hs_at); q++)
+                if (g_rframe == hs_at[q]) {
+                    static unsigned hs_last;
+                    if (hs_last == g_rframe) break;
+                    hs_last = g_rframe;
+                    char hp[96]; snprintf(hp, sizeof hp, "ux0:data/NFSU2/logs/latest/shot%u.png", g_rframe);
+                    printf("hwshot: %s %s\n", hp, capture_frame_png(hp, W, H) ? "saved" : "failed");
+                }
+        }
         { extern void vita_step(const char *label); vita_step("swap"); }
         {   Uint64 sw0 = SDL_GetPerformanceCounter();
             static Uint64 swap_end;   /* last frame's swap return: busy = to this swap's start */

@@ -36,8 +36,8 @@ extern int vita_gfx_mode;
    (forced by vita_use_lite), the rest are picked per draw from the uniform
    values that select the shader's paths (vu_select). */
 #define VU_NAMES 64
-#define VU_VARIANTS 28
-#define VU_KEYS 25
+#define VU_VARIANTS 40
+#define VU_KEYS 32
 typedef struct { GLuint prog; GLint to[VU_NAMES]; unsigned synced[VU_NAMES]; } VuVar;
 static GLuint vu_main;
 static GLint vu_from[VU_NAMES];
@@ -48,15 +48,37 @@ static VuVar vu_var[VU_VARIANTS];
 static int vu_nvar, vu_bound, vu_forced = -1;
 static int vu_reflect;   /* vita_set_reflect */
 static int vu_sky;       /* vita_set_sky */
-static int vu_nofast = -1;   /* ux0:data/NFSU2/nofast.txt: no keys 23/24, for A/B */
+static int vu_noalpha = -1;   /* noalphafast.txt: keys 28-30 off */
+static int vu_dof, vu_blend_on;   /* DOF pass on; GL_BLEND as last set (vu_Enable / vu_Disable) */
+static int vu_nofast = -1;   /* ux0:data/NFSU2/nofast.txt: no keys 23-27 (fast paths), for A/B */
 static signed char vu_key_var[VU_KEYS];   /* key -> variant (0 = main program) */
+/* glDepthMask and the blend's destination factors as last set (vu_DepthMask,
+   vu_BlendFunc*): key 31, the glow / HUD program without the discard, is
+   only used when a zero output leaves the target as it was */
+static GLboolean vu_dmask = GL_TRUE;
+static GLenum vu_bdst_rgb = GL_ZERO, vu_bdst_a = GL_ZERO;
+static int vu_nodiscard = -1;   /* noblenddiscard.txt / OPENUG2_BLENDDISCARD: off */
+static int vu_keep_ok(void) {
+    if (vu_nodiscard < 0) {
+        SceUID fb = sceIoOpen("ux0:data/NFSU2/noblenddiscard.txt", SCE_O_RDONLY, 0);
+        vu_nodiscard = fb < 0 && !getenv("OPENUG2_BLENDDISCARD");
+        if (fb >= 0) sceIoClose(fb);
+        printf("glow / HUD draws: %s%c", vu_nodiscard ? "no discard when blended without depth writes"
+                                                      : "discard (noblenddiscard.txt)", 10);
+    }
+    return vu_nodiscard && vu_blend_on && !vu_dmask && vu_key_var[31] > 0
+        && (vu_bdst_rgb == GL_ONE || vu_bdst_rgb == GL_ONE_MINUS_SRC_ALPHA)
+        && (vu_bdst_a == GL_ONE || vu_bdst_a == GL_ONE_MINUS_SRC_ALPHA);
+}
 enum { VS_UVCHECK, VS_VISTA, VS_EMTEX, VS_UNLIT, VS_SPEC, VS_CLEARCOAT, VS_ENV, VS_FRESNEL,
-       VS_ALPHATEST, VS_CARFX, VS_VCOLOR, VS_USETEX, VS_N };
+       VS_ALPHATEST, VS_CARFX, VS_VCOLOR, VS_USETEX, VS_DECAL, VS_RIMTINT, VS_N };
 static const char *const vu_sel_name[VS_N] = { "uUVCheck", "uVista", "uEmissiveTex", "uUnlit",
                                                "uSpec", "uClearcoat", "uEnv", "uFresnel",
-                                               "uAlphaTest", "uCarFx", "uVColor", "uUseTex" };
+                                               "uAlphaTest", "uCarFx", "uVColor", "uUseTex",
+                                               "uDecal", "uRimTint" };
 static int vu_sel[VS_N];
 static int vu_dofw = -1;                   /* uDofW's name index (depth of field) */
+static int vu_emis = -1;                   /* uEmissive's name index (vec3: all three read) */
 static void vu_dof_sync(void);
 static unsigned vu_switches;               /* cumulative variant binds */
 static unsigned vu_n_calls, vu_n_pass, vu_n_sync;   /* census: uniform writes, ones that reach GL, variant re-syncs */
@@ -124,6 +146,7 @@ void vita_alias_program(GLuint main_prog, GLuint lite_prog, const char *const *n
         vu_sel[s] = vu_index(glGetUniformLocation(main_prog, vu_sel_name[s]));
     }
     vu_dofw = vu_index(glGetUniformLocation(main_prog, "uDofW"));
+    vu_emis = vu_index(glGetUniformLocation(main_prog, "uEmissive"));
     /* values written before registration live in the cache only */
     for (int i = 0; i < vu_nn; i++) {
         VuSlot *s = vu_slot(main_prog, vu_from[i], 0);
@@ -158,28 +181,39 @@ int vita_add_variant(GLuint prog, int key, const char *const *names, int n) {
 }
 
 static inline float vu_selv(int s) { return vu_sel[s] >= 0 ? vu_first[vu_sel[s]] : 0.0f; }
+/* car.fx's emissive test is dot(uEmissive, uEmissive) > 0: any component */
+static int vu_emissive_on(void) {
+    if (vu_emis < 0) return 1;   /* unknown: keep the full program */
+    VuSlot *e = vu_slot(vu_main, vu_from[vu_emis], 0);
+    if (!e) return 0;
+    return e->v[0] * e->v[0] + e->v[1] * e->v[1] + e->v[2] * e->v[2] > 0.0f;
+}
 
 /* Called before every draw while the main program is current. */
 void vu_select(void) {
     if (!vu_main || vu_prog != vu_main) return;
+    if (vu_nofast < 0) {
+        SceUID fd = sceIoOpen("ux0:data/NFSU2/nofast.txt", SCE_O_RDONLY, 0);
+        vu_nofast = fd >= 0;
+        if (fd >= 0) sceIoClose(fd);
+        printf("world shaders: %s%c", vu_nofast ? "fast paths off (nofast.txt)"
+                                                 : "opaque sky, world.fx / wet road / car.fx fast paths", 10);
+    }
     /* A program that can discard loses the GPU's hidden-surface removal for
        every draw it runs, so opaque draws use variants without it. */
     if (vu_forced >= 0) {
         int v = vu_forced;
-        if (vu_nofast < 0) {
-            SceUID fd = sceIoOpen("ux0:data/NFSU2/nofast.txt", SCE_O_RDONLY, 0);
-            vu_nofast = fd >= 0;
-            if (fd >= 0) sceIoClose(fd);
-            printf("world shaders: %s%c", vu_nofast ? "sky/world fast paths off (nofast.txt)"
-                                                     : "opaque sky, world.fx fast path", 10);
-        }
         if (v == 1 && vu_sky && !vu_nofast && vu_selv(VS_UNLIT) <= 0.5f && vu_selv(VS_EMTEX) > 0.5f
             && vu_key_var[23] > 0)
             v = vu_key_var[23];   /* opaque sky dome: no discard */
+        else if (v == 1 && vu_selv(VS_UNLIT) <= 0.5f && vu_selv(VS_EMTEX) > 0.5f && vu_keep_ok())
+            v = vu_key_var[31];   /* blended world glow: the same formula without the discard */
         else if (v == 1 && vu_selv(VS_UNLIT) <= 0.5f && vu_selv(VS_EMTEX) <= 0.5f) {
             if (vu_selv(VS_ALPHATEST) <= 0.5f) {
                 float vc = vu_selv(VS_VCOLOR);
-                if (vu_reflect && vu_key_var[20] > 0) v = vu_key_var[20];   /* wet road */
+                if (vu_reflect && !vu_nofast && vu_key_var[25] > 0 && vu_selv(VS_USETEX) > 0.5f)
+                    v = vu_key_var[25];   /* wet road, fast path */
+                else if (vu_reflect && vu_key_var[20] > 0) v = vu_key_var[20];   /* wet road */
                 else if (!vu_nofast && vu_key_var[24] > 0 && vu_selv(VS_USETEX) > 0.5f
                          && vc > 0.001f && vc <= 1.5f)
                     v = vu_key_var[24];   /* world.fx: sat(2*tex*vcol) */
@@ -187,14 +221,34 @@ void vu_select(void) {
             }
             else if (vu_key_var[19] > 0 && vita_gfx_mode != 2) v = vu_key_var[19];
         }
+        if (vu_noalpha < 0) {
+            SceUID fa = sceIoOpen("ux0:data/NFSU2/noalphafast.txt", SCE_O_RDONLY, 0);
+            vu_noalpha = fa >= 0;
+            if (fa >= 0) sceIoClose(fa);
+        }
+        /* blending off: the same path without the alpha arithmetic (keys 28-30) */
+        if (!vu_blend_on && !vu_noalpha && !vu_nofast) {
+            int k2 = v == vu_key_var[24] ? 28 : v == vu_key_var[25] ? 29 : v == vu_key_var[23] ? 30 : -1;
+            if (k2 >= 0 && vu_key_var[k2] > 0 && v > 0) v = vu_key_var[k2];
+        }
         vu_bind(v); vu_dof_sync(); return;
     }
     int key;
     if (vu_selv(VS_UVCHECK) > 0.5f || vu_selv(VS_VISTA) > 0.5f) key = -1;
-    else if (vu_selv(VS_EMTEX) > 0.5f) key = 8;
+    else if (vu_selv(VS_EMTEX) > 0.5f) key = vu_keep_ok() ? 31 : 8;
     else if (vu_selv(VS_UNLIT) > 0.5f) key = 9;
-    else if (vu_selv(VS_CARFX) > 0.5f && vu_key_var[21] > 0)   /* car.fx */
-        key = vu_selv(VS_ALPHATEST) > 0.5f && vu_key_var[22] > 0 ? 22 : 21;
+    else if (vu_selv(VS_CARFX) > 0.5f && vu_key_var[21] > 0) {   /* car.fx */
+        if (vu_selv(VS_ALPHATEST) > 0.5f && vu_key_var[22] > 0) key = 22;
+        else {
+            key = 21;
+            /* 26 / 27: no decal, rim tint, emissive or vertex-colour multiply */
+            if (!vu_nofast && vu_selv(VS_VCOLOR) <= 1.5f && vu_selv(VS_RIMTINT) <= 0.001f
+                && !vu_emissive_on()) {
+                if (vu_selv(VS_USETEX) <= 0.5f) { if (vu_key_var[27] > 0) key = 27; }
+                else if (vu_selv(VS_DECAL) <= 0.5f && vu_key_var[26] > 0) key = 26;
+            }
+        }
+    }
     else key = ((vu_selv(VS_SPEC) > 0.001f || vu_selv(VS_CLEARCOAT) > 0.001f ? 1 : 0)
                 | (vu_selv(VS_ENV) > 0.001f ? 2 : 0) | (vu_selv(VS_FRESNEL) > 0.5f ? 4 : 0))
              + (vu_selv(VS_ALPHATEST) > 0.5f ? 10 : 0);   /* 10-17: added, 10|2 would lose env */
@@ -279,7 +333,7 @@ void vu_GetUniformfv(GLuint prog, GLint loc, GLfloat *out) {
    depth to the frame's alpha (uDofW 1) and blended draws leave the alpha
    alone (the original's "nodepth" effects), so the colour mask's alpha bit is
    off whenever blending is on. The caller's own mask is kept and reported. */
-static int vu_dof, vu_blend_on;
+/* vu_dof, vu_blend_on: declared at the top */
 static GLboolean vu_cmask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
 static void vu_apply_mask(void) {
     glColorMask(vu_cmask[0], vu_cmask[1], vu_cmask[2], vu_cmask[3] && !(vu_dof && vu_blend_on));
@@ -321,5 +375,10 @@ void vu_Disable(GLenum cap) {
     if (cap == GL_DITHER) return;
     glDisable(cap);
     if (cap == GL_BLEND) { vu_blend_on = 0; if (vu_dof) vu_apply_mask(); }
+}
+void vu_DepthMask(GLboolean m) { glDepthMask(m); vu_dmask = m; }
+void vu_BlendFunc(GLenum s, GLenum d) { glBlendFunc(s, d); vu_bdst_rgb = vu_bdst_a = d; }
+void vu_BlendFuncSeparate(GLenum sr, GLenum dr, GLenum sa, GLenum da) {
+    glBlendFuncSeparate(sr, dr, sa, da); vu_bdst_rgb = dr; vu_bdst_a = da;
 }
 GLboolean vu_IsEnabled(GLenum cap) { return cap == GL_DITHER ? GL_FALSE : glIsEnabled(cap); }

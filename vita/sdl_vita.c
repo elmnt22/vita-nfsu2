@@ -1193,6 +1193,7 @@ static void vita_trophy_setup(void) {
     printf("trophy: system ready (%s, setup 0x%08X, %u on the system)\n", comm_id, (unsigned)r, (unsigned)cnt);
 }
 
+int render_native(void);   /* src/render.c: default on, res720.txt off */
 SDL_GLContext SDL_GL_CreateContext(SDL_Window *w) {
     (void)w;
     if (!g_gl_ready) {
@@ -1205,9 +1206,15 @@ SDL_GLContext SDL_GL_CreateContext(SDL_Window *w) {
         /* Small legacy pool (the engine is shader-only); keep 16 MB of RAM free.
            vglInit* does not report success: GL_TRUE only means the display
            fell back to a smaller resolution than requested. */
-        {   SceUID fd = sceIoOpen("ux0:data/NFSU2/display960.txt", SCE_O_RDONLY, 0);
-            if (fd >= 0) sceIoClose(fd);
-            else { g_disp_w = 720; g_disp_h = 408; } }
+        /* the native 3D (render_native, default) needs the full display; with
+           res720.txt the display is 720x408 too unless display960.txt */
+        {   SceUID fd = sceIoOpen("ux0:data/NFSU2/res720.txt", SCE_O_RDONLY, 0);
+            if (fd >= 0) {
+                sceIoClose(fd);
+                fd = sceIoOpen("ux0:data/NFSU2/display960.txt", SCE_O_RDONLY, 0);
+                if (fd >= 0) sceIoClose(fd);
+                else { g_disp_w = 720; g_disp_h = 408; }
+            } }
         /* leave the big-block pool (less what is already taken) to the kernel */
         /* lowlat.txt: double buffering. Triple buffering lets one finished
            frame wait in the display queue behind the one on screen (the CPU
@@ -1217,11 +1224,19 @@ SDL_GLContext SDL_GL_CreateContext(SDL_Window *w) {
             if (fd >= 0) { sceIoClose(fd); vglUseTripleBuffering(GL_FALSE); }
             printf("display: %s" "%c", fd >= 0 ? "double buffered, low latency (lowlat.txt)"
                                                     : "triple buffered", 10); }
+        /* perf review D 11: FBO render targets made for up to 4 scenes a frame
+           instead of 1 (the scene target is used twice on rain frames, the
+           bloom targets 2-3 times). HW 11-29: race 0.7% frames over 34 ms vs
+           1.2-2.2% without. scenes1.txt: the library default. */
+        {   extern void vglSetupRenderTargetScenesNum(unsigned char min, unsigned char max);
+            SceUID fd = sceIoOpen("ux0:data/NFSU2/scenes1.txt", SCE_O_RDONLY, 0);
+            if (fd >= 0) sceIoClose(fd); else vglSetupRenderTargetScenesNum(1, 4);
+            printf("vitaGL: FBO render targets for %s%c", fd >= 0 ? "1 scene a frame (scenes1.txt)" : "1-4 scenes a frame", 10); }
         size_t bigleft = vita_bigblk_live() < BIGBLK_POOL ? BIGBLK_POOL - vita_bigblk_live() : 0;
         if (vglInitExtended(0x100000, g_disp_w, g_disp_h, 16 * 1024 * 1024 + (int)bigleft, SCE_GXM_MULTISAMPLE_NONE))
             printf("vitaGL: display fell back from %dx%d\n", g_disp_w, g_disp_h);
         printf("display: %dx%d framebuffer%s\n", g_disp_w, g_disp_h,
-               g_disp_w < VITA_W ? " (hardware upscaled, no blit pass)" : " (3D blitted up from 720x408)");
+               g_disp_w < VITA_W ? " (hardware upscaled, no blit pass)" : render_native() ? " (3D native)" : " (3D blitted up from 720x408)");
         /* No vblank wait: at 10-20 fps a missed refresh costs a whole extra
            16.7 ms, which measured frames were paying (83/100/117 ms steps). */
         vglWaitVblankStart(GL_FALSE);
@@ -1397,6 +1412,16 @@ static int gx_watch(SceSize args, void *argp) {
 
 /* the GPU's busy microseconds so far (32-bit, differenced by the caller), 0 while the watcher is off */
 unsigned vita_gx_busy_total(void) { return gx_on ? gx_busy_us : 0; }
+/* the GPU's non-display (3D + post) ms finished since the last call, 0 while
+   the watcher is off; the main loop calls it once per frame */
+float vita_gx_main_ms(void) {
+    static uint32_t last;
+    if (!gx_on) return 0.0f;
+    uint32_t b = gx_busy_s[0];
+    float ms = (float)(b - last) / 1000.0f;
+    last = b;
+    return ms;
+}
 
 void vita_gx_start(void) {
     if (gx_on) return;
@@ -1405,7 +1430,7 @@ void vita_gx_start(void) {
         FILE *gm = fopen("ux0:data/NFSU2/gfxmode.txt", "r");
         int m = 0;
         if (gm) {
-            if (fscanf(gm, "%d", &m) == 1 && m > 0 && m < 4) {   /* GFX_MODES (defined below) */
+            if (fscanf(gm, "%d", &m) == 1 && m > 0 && m < 5) {   /* GFX_MODES (defined below) */
                 vita_gfx_mode = m;
                 printf("vita: gfx mode %d from gfxmode.txt\n", m);
             }
@@ -1467,12 +1492,30 @@ static void vita_probe_frame(void) {
     }
     /* phase 2j = baseline, 2j+1 = skip pass j+1 */
     int k = (phase & 1) ? (int)(phase / 2) + 1 : 0;
-    if (frame == PROBE_SETTLE) mark = gx_busy_us;   /* whole frame: one GPU scene since the 720x408 display */
+    /* non-display scenes only: the display scene also counts the wait for the
+       flip, which hides savings of passes that also save CPU time (review M1) */
+    if (frame == PROBE_SETTLE) mark = gx_busy_s[0];
+    /* the HUD is drawn in the display scene (review M-D4): for that pass the
+       phase's lowest display-scene time per frame (the floor has no flip wait) */
+    static uint32_t dprev; static double dmin;
+    { uint32_t d = gx_busy_s[1]; double dm = (d - dprev) / 1000.0; dprev = d;
+      if (frame == PROBE_SETTLE) dmin = 1e9;
+      if (frame > PROBE_SETTLE && dm > 0.0 && dm < dmin) dmin = dm; }
     if (++frame == PROBE_PHASE) {
-        double ms = (gx_busy_us - mark) / 1000.0 / (PROBE_PHASE - PROBE_SETTLE);
+        double ms = (gx_busy_s[0] - mark) / 1000.0 / (PROBE_PHASE - PROBE_SETTLE);
+        static double dbase = -1;
+        if (k == 0) dbase = dmin < 1e8 ? dmin : -1;
+        if (k == 10) {   /* HUD: display floor with the skip against the baseline before */
+            if (dbase >= 0 && dmin < 1e8) { g_probe_ms[k] += dmin; g_probe_n[k]++; g_probe_base_ms[k] += dbase; g_probe_base_n[k]++; }
+            frame = 0;
+            phase++;
+            k = (phase & 1) ? (int)(phase / 2) + 1 : 0;
+            vita_probe_skip = k;
+            return;
+        }
         if (k == 0) {
             /* this baseline pairs with the skip before it and the one after */
-            if (phase > 0) { g_probe_base_ms[phase / 2] += ms; g_probe_base_n[phase / 2]++; }
+            if (phase > 0 && phase / 2 != 10) { g_probe_base_ms[phase / 2] += ms; g_probe_base_n[phase / 2]++; }
             last_base = ms;
             g_probe_ms[0] += ms; g_probe_n[0]++;
         } else {
@@ -1498,11 +1541,45 @@ static void vita_probe_frame(void) {
     vita_probe_skip = k;
 }
 
+/* ---- GPU calibration (gfx mode 4, review M2) -------------------------------
+   Phases of PROBE_PHASE frames: 0 baseline, 1 + 8 empty 64x64 scenes, 2 + one
+   scene with 2 full-screen composite passes (render.c bloom_composite_). From
+   the non-display GPU time: fixed cost per scene, and the fill cost of one
+   full-screen pass (minus that scene's fixed cost). Car and pass costs come
+   from the GPU probe (mode 1), now also on non-display time. */
+int vita_calib_phase;
+static void vita_calib_frame(void) {
+    static unsigned phase, frame, cycles; static uint32_t mark;
+    static double ms_sum[3]; static unsigned ms_n[3];
+    if (vita_gfx_mode != 4 || !gx_on) {
+        vita_calib_phase = 0; phase = frame = cycles = 0;
+        memset(ms_sum, 0, sizeof ms_sum); memset(ms_n, 0, sizeof ms_n);
+        return;
+    }
+    if (frame == PROBE_SETTLE) mark = gx_busy_s[0];
+    if (++frame == PROBE_PHASE) {
+        ms_sum[phase] += (gx_busy_s[0] - mark) / 1000.0 / (PROBE_PHASE - PROBE_SETTLE); ms_n[phase]++;
+        frame = 0;
+        /* order 0 1 0 2: each extra phase sits next to a baseline */
+        static const int order[4] = { 0, 1, 0, 2 }; static unsigned step;
+        step = (step + 1) & 3; phase = (unsigned)order[step];
+        if (step == 0 && ++cycles % 4 == 0 && ms_n[0] && ms_n[1] && ms_n[2]) {
+            double b = ms_sum[0] / ms_n[0], sc = (ms_sum[1] / ms_n[1] - b) / 8.0;
+            double full = (ms_sum[2] / ms_n[2] - b - sc) / 2.0;
+            int w = 0, h = 0; SDL_GetWindowSize(NULL, &w, &h);
+            printf("gpu calib (%u cycles, non-display gpu ms/frame): base %.2f | per scene %.3f ms |"
+                   " full-screen composite pass %.3f ms at %dx%d (%.2f ns/px)\n", cycles, b, sc, full,
+                   w, h, w * h ? full * 1e6 / (w * h) : 0.0);
+        }
+    }
+    vita_calib_phase = (int)phase;
+}
+
 /* perf.csv columns, one row per frame (see pf_open in main.c). */
 const char *vita_gx_header(void) {
     return ",gx_busy,gx_idle,gx_scenes,gx_latency,w_endscene,w_beginscene,w_queue,"
            "w_notifywait,w_finish,w_swap_other,gx_3d,gx_display,gfx_mode,"
-           "gx_main,gx_post,gx_dof,w_end_main,w_end_post,w_end_dof,dof";
+           "gx_main,gx_post,gx_dof,w_end_main,w_end_post,w_end_dof,dof,gx_work";
 }
 void vita_gx_row(FILE *f) {
     static GxSnap snap;
@@ -1510,13 +1587,20 @@ void vita_gx_row(FILE *f) {
     gx_delta(&snap, &busy, &idle, &lat, &n, w, sp);
     static GxTagSnap ts; double tb[GXT_N], te[GXT_N]; unsigned tn[GXT_N];
     gx_tag_delta(&ts, tb, te, tn);
-    if (!gx_on) { fprintf(f, ",,,,,,,,,,,,%d,,,,,,,", vita_gfx_mode); return; }
+    if (!gx_on) { fprintf(f, ",,,,,,,,,,,,%d,,,,,,,,", vita_gfx_mode); return; }
     fprintf(f, ",%.3f,%.3f,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d", busy, idle, n, lat,
             w[GXW_END], w[GXW_BEGIN], w[GXW_QUEUE], w[GXW_NOTIFY], w[GXW_FINISH], w[GXW_SWAP],
             sp[0], sp[1], vita_gfx_mode);
     /* dof: DOF passes were submitted since the last row (their scenes, not yet all done) */
     static unsigned dof_sub; unsigned ds = gx_dof_submitted; int dof = ds != dof_sub; dof_sub = ds;
-    fprintf(f, ",%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d", tb[0], tb[1], tb[2], te[0], te[1], te[2], dof);
+    /* gx_work: GPU work without the flip wait = 3D + the display scene up to
+       its floor (lowest of the last 64 frames; review M1) */
+    static double dring[64]; static unsigned dn;
+    dring[dn++ & 63] = sp[1];
+    double floor_ms = sp[1];
+    for (unsigned i = 0; i < (dn < 64 ? dn : 64); i++) if (dring[i] < floor_ms) floor_ms = dring[i];
+    fprintf(f, ",%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%.3f", tb[0], tb[1], tb[2], te[0], te[1], te[2], dof,
+            sp[0] + floor_ms);
 }
 
 #define GX_TIMED(slot, call) \
@@ -1582,6 +1666,7 @@ void SDL_GL_SwapWindow(SDL_Window *w) {
     if (!g_mode_t0) g_mode_t0 = sceKernelGetProcessTimeWide();
     g_mode_frames++;
     vita_probe_frame();
+    vita_calib_frame();
     static unsigned lap_frames;
     if (++lap_frames == 60) { lap_report(lap_frames); lap_frames = 0; }
     static unsigned frames;
@@ -1625,11 +1710,12 @@ static SDL_Event evq[EVQ];
 static int evq_head, evq_tail;
 static Uint8 g_keys[SDL_NUM_SCANCODES];
 static uint64_t g_prev_buttons;
-#define GFX_MODES 4
+#define GFX_MODES 5
 static const char *const g_mode_name[GFX_MODES] = {
     "normal", "GPU probe (passes switched off in turn, flickers)",
     "old world cutout shader (A/B against normal)",
-    "show the road reflection target (top left)" };
+    "show the road reflection target (top left)",
+    "GPU calibration (empty scenes / full-screen passes, see log)" };
 static float g_steer;
 /* 0: the original's pad layout, 1: R gas / L brake (options_ctl_preset).
    The garage CONTROLS row applies it as a preset to the controller setup's
@@ -2196,6 +2282,9 @@ void vita_parallel_async(int n, void (*fn)(int i, void *ctx), void *ctx) {
     for (int w = 0; w < use; w++) sceKernelSignalSema(pfor_start[w], 1);
     pfor_async_used = use;
 }
+/* async work still out (the traffic steps run across the frame boundary):
+   a caller that must not wait for it runs its own work serial instead */
+int vita_parallel_pending(void) { return pfor_async_used != 0; }
 void vita_parallel_join(void) {
     if (!pfor_async_used) return;
     sceKernelWaitSema(pfor_done, pfor_async_used, NULL);

@@ -36,6 +36,10 @@ GLboolean vu_IsEnabled(GLenum cap);
 /* depth of field: blended draws get the alpha write masked off (sdl_vita.c) */
 void      vu_ColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a);
 void      vu_GetBooleanv(GLenum pname, GLboolean *out);
+/* glow / HUD draws without the discard (key 31) need these states */
+void      vu_DepthMask(GLboolean m);
+void      vu_BlendFunc(GLenum s, GLenum d);
+void      vu_BlendFuncSeparate(GLenum sr, GLenum dr, GLenum sa, GLenum da);
 void      vita_set_dof(int on);
 #ifdef __cplusplus
 }
@@ -69,5 +73,8 @@ static inline void vu_glDrawArrays(GLenum m, GLint f, GLsizei c) { vu_select(); 
 #define glIsEnabled        vu_IsEnabled
 #define glColorMask        vu_ColorMask
 #define glGetBooleanv      vu_GetBooleanv
+#define glDepthMask        vu_DepthMask
+#define glBlendFunc        vu_BlendFunc
+#define glBlendFuncSeparate vu_BlendFuncSeparate
 
 #endif
