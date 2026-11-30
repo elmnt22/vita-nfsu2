@@ -2080,21 +2080,66 @@ static float wheel_half_width(const N2Mesh *m) {
 /* H4 (World Expansion: Cars): the whole fitted wheel model's box, as MW measures it for its scales
    (CarRenderInfo: WheelRadius = x extent / 2, WheelWidths = y extent): every wheel slice of the
    stock wheel's tier, or (stock < 0) every mesh of a rim library */
-static int wheel_model_box(const N2Scene *sc, int stock, float *radius, float *width) {
-    static const N2Scene *cs; static int cc = -1, cst = -2; static float cr, cw;
-    if (!sc || sc->count <= 0 || stock >= sc->count) return 0;
-    if (sc != cs || sc->count != cc || stock != cst) {
-        float lo[3] = { 1e9f, 1e9f, 1e9f }, hi[3] = { -1e9f, -1e9f, -1e9f };
-        for (int i = 0; i < sc->count; i++) {
-            const N2Mesh *m = &sc->meshes[i];
-            if (!m->verts || m->nverts <= 0) continue;
-            if (stock >= 0 && (m->car_mount != N2_MOUNT_WHEEL || m->tierid != sc->meshes[stock].tierid)) continue;
-            float bb[6]; n2_mesh_bbox(m, bb);
-            for (int a = 0; a < 3; a++) { lo[a] = fminf(lo[a], bb[2*a]); hi[a] = fmaxf(hi[a], bb[2*a+1]); }
-        }
-        cs = sc; cc = sc->count; cst = stock;
-        cr = 0.5f * (hi[0] - lo[0]); cw = hi[1] - lo[1];
+static void wheel_model_box_scan(const N2Scene *sc, int stock, float *cr, float *cw) {
+    float lo[3] = { 1e9f, 1e9f, 1e9f }, hi[3] = { -1e9f, -1e9f, -1e9f };
+    for (int i = 0; i < sc->count; i++) {
+        const N2Mesh *m = &sc->meshes[i];
+        if (!m->verts || m->nverts <= 0) continue;
+        if (stock >= 0 && (m->car_mount != N2_MOUNT_WHEEL || m->tierid != sc->meshes[stock].tierid)) continue;
+        float bb[6]; n2_mesh_bbox(m, bb);
+        for (int a = 0; a < 3; a++) { lo[a] = fminf(lo[a], bb[2*a]); hi[a] = fmaxf(hi[a], bb[2*a+1]); }
+#ifdef OPENUG2_SIM_PRE_H
+        { extern long g_wmb_verts; g_wmb_verts += m->nverts; }
+#endif
     }
+    *cr = 0.5f * (hi[0] - lo[0]); *cw = hi[1] - lo[1];
+}
+#ifdef OPENUG2_SIM_PRE_H
+long g_wmb_ab_n, g_wmb_ab_bad; static int g_wmb_ab = -1;   /* sim A/B (OPENUG2_DRAW_AB): every hit re-scanned */
+long g_wmb_verts;   /* and the vertices scanned: the old single entry's would-be count beside this cache's */
+#endif
+static int wheel_model_box(const N2Scene *sc, int stock, float *radius, float *width) {
+    /* 11-30: one entry per scene (the player's car / rim library and each visible rival's): a single
+       entry thrashed between the cars and re-scanned every wheel vertex per car per frame */
+    static struct { const N2Scene *s; const N2Mesh *m; const float *v; int c, st, nv; float r, w; } e[16];
+    static int ne, rr;
+    if (!sc || sc->count <= 0 || stock >= sc->count) return 0;
+#ifdef OPENUG2_SIM_PRE_H
+    {   static const N2Scene *os; static int oc = -1, ost = -2; static long calls, oldv; static double t0;
+        if (sc != os || sc->count != oc || stock != ost) {   /* the old cache: one entry */
+            os = sc; oc = sc->count; ost = stock;
+            for (int i = 0; i < sc->count; i++) {
+                const N2Mesh *m = &sc->meshes[i];
+                if (!m->verts || m->nverts <= 0) continue;
+                if (stock >= 0 && (m->car_mount != N2_MOUNT_WHEEL || m->tierid != sc->meshes[stock].tierid)) continue;
+                oldv += m->nverts;
+            }
+        }
+        double now = (double)SDL_GetTicks() / 1000.0;
+        if (t0 == 0.0) t0 = now;
+        if (++calls % 3000 == 0 && getenv("OPENUG2_DRAW_AB")) {
+            printf("wheel box: %ld calls over %.1f s; vertices scanned per call: old single entry %.0f, now %.0f\n",
+                   calls, now - t0, (double)oldv / calls, (double)g_wmb_verts / calls);
+        }
+    }
+#endif
+    const N2Mesh *km = &sc->meshes[stock >= 0 ? stock : 0];   /* and its first / stock mesh: a reload misses */
+    int hit = -1;
+    for (int i = 0; i < ne; i++)
+        if (e[i].s == sc && e[i].m == sc->meshes && e[i].c == sc->count && e[i].st == stock && e[i].v == km->verts && e[i].nv == km->nverts) { hit = i; break; }
+    if (hit < 0) {
+        hit = ne < 16 ? ne++ : (rr++ & 15);
+        e[hit].s = sc; e[hit].m = sc->meshes; e[hit].c = sc->count; e[hit].st = stock; e[hit].v = km->verts; e[hit].nv = km->nverts;
+        wheel_model_box_scan(sc, stock, &e[hit].r, &e[hit].w);
+    }
+#ifdef OPENUG2_SIM_PRE_H
+    else {
+        if (g_wmb_ab < 0) g_wmb_ab = getenv("OPENUG2_DRAW_AB") != NULL;
+        if (g_wmb_ab) { float r, w; wheel_model_box_scan(sc, stock, &r, &w); g_wmb_ab_n++; g_wmb_ab_bad += r != e[hit].r || w != e[hit].w;
+                          if (g_wmb_ab_n % 2000 == 0) printf("draw ab: wheel box cache %ld hits re-scanned, %ld differ\n", g_wmb_ab_n, g_wmb_ab_bad); }
+    }
+#endif
+    float cr = e[hit].r, cw = e[hit].w;
     if (!(cr > 0.05f && cr < 1.0f && cw > 0.02f && cw < 1.0f)) return 0;
     *radius = cr; *width = cw;
     return 1;
@@ -3050,8 +3095,10 @@ static N2Tpk addcar_pack_tpk(const unsigned char *p, long l) {
    0x808080. MW's sun offset: the sun direction (TimeOfDay +0x170) in car space, times
    (1 - sun z (+0x188)) / 2, stretches the box away from the sun (its min side when the term is
    negative, else its max side); UG2's night key light (N2_SUN_*) stands in for MW's time of day.
-   MW's SHADOWRAMP hull shadow (DrawKeithProjShadow 0x743920, in race only, a convex hull of the
-   car's points) is left out: a per-frame hull build over the mesh is not cheap on the Vita.
+   MW's SHADOWRAMP hull shadow (DrawKeithProjShadow 0x743920: 16 box points 0x903558 pushed
+   along the sun to the ground, convex_hull 0x743400, smooth_shadow_corners 0x743600) is dead
+   code in MW 1.3: no call or pointer to it anywhere in speed.exe. NFSC loads SHADOWRAMP
+   (0xbadb4475, ctor 0x7e5a7b, +0x3fc) but only frees it (0x75ef10). Neither game draws it.
    One texture per game, kept. 0 = not an add-on car (UG2's own shadow). */
 static int addon_shadow(const char *car, GLuint *tex) {
     int i = car ? addcar_index(car) : -1, g = i >= 0 ? addcar_game(i) : 0;
@@ -4296,8 +4343,9 @@ static int g_n2_race_mode;
    (PerfConfig +0x330) the working record is built from (0x5ac4f0) */
 static unsigned char g_n2rec_raw[N2_REC_SIZE];
 static PerfParts g_n2_pp;
-/* H3: an add-on car runs its own game's simulation (msim.c) on the physics mover;
-   msimoff.txt brings back the UG2 model. The UG2 performance shop's fitted
+/* H3: an add-on car drives on the UG2 physics model (its own game's stats in
+   UG2's record, C5), as every car does. msimon.txt (test aid) instead runs its
+   own game's simulation (msim.c) on the physics mover. The UG2 performance shop's fitted
    levels (0..3 per category) become the car's own upgrade levels of the same
    kind, as the same fraction of its own maximum: tyres (UG2 8), brakes (6),
    suspension (5), transmission (1), engine (0), turbo (4), nitrous (2). UG2's
@@ -4306,8 +4354,8 @@ static int msim_disabled(void)
 {
     static int v = -1;
     if (v < 0) {
-        FILE *f = fopen("ux0:data/NFSU2/msimoff.txt", "r");
-        v = f != NULL;
+        FILE *f = fopen("ux0:data/NFSU2/msimon.txt", "r");
+        v = f == NULL;
         if (f) fclose(f);
     }
     return v;
@@ -6385,11 +6433,13 @@ static float sim_base(const N2Sim *s)
    matrix, so the car's markers stay on the drawn body as it rolls, pitches and hops. */
 /* the body matrix each add-on car was drawn with this frame (player Model, opponent AIModel):
    its flares, light trail, plate-side effects and emitters take exactly that matrix */
+/* an add-on (MW / Carbon) car, whichever physics drives it */
+static int car_is_addon(const N2Sim *s) { char nm[33]; n2sim_car_name(s, nm); return nm[0] && addcar_index(nm) >= 0; }
 typedef struct { const N2Sim *s; unsigned fr; float m[16]; } DrawnPose;
 static DrawnPose g_drawn[32]; static unsigned g_drawn_now = 1;
 static void drawn_pose_keep(const N2Sim *s, const float m[16])
 {
-    if (!s || !n2sim_is_msim(s)) return;
+    if (!s || !car_is_addon(s)) return;
     int k, free_k = -1;
     for (k = 0; k < 32 && g_drawn[k].s != s; k++)
         if (free_k < 0 && (!g_drawn[k].s || g_drawn[k].fr != g_drawn_now)) free_k = k;
@@ -6399,7 +6449,7 @@ static void drawn_pose_keep(const N2Sim *s, const float m[16])
 static int acid_render_pose(const N2Sim *s, const N2State *t, float pos[3], float mat[16])
 {
     static N2State st;
-    if (!s || !n2sim_is_msim(s)) return 0;
+    if (!s || !car_is_addon(s)) return 0;
     for (int k = 0; k < 32; k++)
         if (g_drawn[k].s == s && g_drawn[k].fr == g_drawn_now) {
             memcpy(mat, g_drawn[k].m, 16 * sizeof *mat);
@@ -6545,7 +6595,7 @@ static void car_light_flares(AcidSlot *a, const N2Sim *s, const N2State *st, int
     /* an add-on car's own game: MW CarRenderInfo::RenderFlaresOnCar (base_brakelight_intensity 0.5,
        + BrakeLightScaleFactor 16 while lit; centre 0, 16.5 lit) and NFSC 0x7cbc40 (0.5 / 16.5, centre
        0 / 16.5) -- the tail lamps glow at 0.5, not UG2's 0.85; lit both clamp to 1 */
-    if (n2sim_is_msim(s)) { lr = braking ? 16.5f : 0.5f; centre = braking && !g_acid_nocentre ? 16.5f : 0.0f; }
+    if (car_is_addon(s)) { lr = braking ? 16.5f : 0.5f; centre = braking && !g_acid_nocentre ? 16.5f : 0.0f; }
     car_light_flares_at(pos, m, mk, nmk, 2.0f, lr, centre, 0.0f);
     if (!a || !st) return;
     if (a->tr_n == 0) {
@@ -7109,8 +7159,12 @@ static void rt_sound_frame(float dt, const float eye[3], const float V[16], cons
         rt_sound_car_fx(o, c);
         memcpy(o->skid, g_rt.askid3[k], sizeof o->skid);
         for (int i = 0; i < 9 && !o->turbo; i++) o->turbo = n2sim_param(c->s, 0x224 + 4 * i) > 0;   /* 0x457b00 */
-        {   float lo, hi;   /* H5: an add-on car on msim: its own engine state for its sound controllers */
-            if (n2sim_is_msim(c->s) && n2sim_snd_range(c->s, &lo, &hi)) {
+        {   float lo, hi;   /* H5: an add-on car: its own engine state for its sound controllers */
+            int rok = n2sim_snd_range(c->s, &lo, &hi);
+            if (!rok && car_is_addon(c->s)) {   /* the UG2 model: its record's idle / redline (the car's own, C5) */
+                lo = n2sim_param(c->s, 0x1f0); hi = n2sim_param(c->s, 0x1f4); rok = hi > lo + 1.0f;
+            }
+            if (car_is_addon(c->s) && rok) {
                 o->msim = 1; o->mpct = (c->st.rpm - lo) / (hi - lo); o->mthr = c->st.throttle * 100.0f;
             }
         }
@@ -25214,6 +25268,9 @@ int main(int argc, char **argv) {
           {   /* add-on cars: the sound's rpm pct on the car's own IDLE..RED_LINE, the gear, mph (audio.c mw_ctl) */
               float a, b;
               int ok = g_n2 && g_n2rec_ok && !g_rt.rev_on && n2sim_snd_range(g_n2, &a, &b);
+              if (!ok && g_n2 && g_n2rec_ok && !g_rt.rev_on) {   /* the UG2 model: its record's idle / redline (the car's own, C5) */
+                  a = n2sim_param(g_n2, 0x1f0); b = n2sim_param(g_n2, 0x1f4); ok = b > a + 1.0f;   /* P = record + 0x110: idle / red line / limiter */
+              }
               if (ok) { g_engine.mw_idle = a; g_engine.mw_red = b; }
               g_engine.mw_gear = g_n2s.gear; g_engine.mw_top = g_n2s.gears + 1;
               g_engine.mw_mph = fabsf(g_n2s.speed) * 2.237f; g_engine.mw_ok = ok;

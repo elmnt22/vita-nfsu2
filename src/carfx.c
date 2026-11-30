@@ -12,7 +12,7 @@
 #include <stdlib.h>
 #include <SDL.h>
 
-typedef struct { uint32_t hash; CarFxMat m; } CarFxEntry;
+typedef struct { uint32_t hash; CarFxMat m; unsigned char fam; } CarFxEntry;   /* fam: UG2 paint family (carfx_vinyl) */
 static CarFxEntry *g_mats;
 static int g_nmats;
 static CarFxMat g_paint, g_default;
@@ -29,6 +29,7 @@ static uint32_t rd32(const unsigned char *p) {
 
 /* 0x5bd4a0: f = 28 floats at payload +0x30. */
 static void cfx_decode(const float *f, CarFxMat *m) {
+    memset(m, 0, sizeof *m);   /* vinyl / vlum stay 0 off Carbon (carfx_vinyl) */
     for (int k = 0; k < 3; k++) {
         float dmin = f[0] * f[1 + k], dmax = f[4] * f[5 + k];
         float smin = f[11] * f[12 + k], smax = f[15] * f[16 + k];
@@ -66,6 +67,10 @@ int carfx_load_materials(const unsigned char *d, long len) {
                 }
                 g_mats[g_nmats].hash = h;
                 cfx_decode(f, &g_mats[g_nmats].m);
+                {   /* REGPAINT* 1, CUSTOMPAINT* 2, else (METPAINT*) 0 */
+                    const char *nm = (const char *)d + p + 0x14;
+                    g_mats[g_nmats].fam = !strncmp(nm, "REGPAINT", 8) ? 1 : !strncmp(nm, "CUSTOMPAINT", 11) ? 2 : 0;
+                }
                 if (h == paint) { g_paint = g_mats[g_nmats].m; g_have_paint = 1; }
                 if (h == def) { g_default = g_mats[g_nmats].m; g_have_default = 1; }
                 g_nmats++;
@@ -136,7 +141,18 @@ int carfx_load_game_materials(int game, const unsigned char *d, long len) {
                     if (!g2) break;
                     t = g2;
                 }
-                t[n].hash = h; cfx_decode(f, &t[n].m); game_fx(game, &t[n].m); n++;
+                t[n].hash = h; cfx_decode(f, &t[n].m); game_fx(game, &t[n].m);
+                if (game == 2) {   /* cvVinylScales (+0x60 / +0x94 / +0xc0), cvFlakes.zw (+0xe4 / +0xe8): NFSC 0x71e030 */
+                    t[n].m.vinyl[0] = 1.0f - raw[12]; t[n].m.vinyl[1] = raw[25]; t[n].m.vinyl[2] = raw[36];
+                    t[n].m.vinyl[3] = 1.0f; t[n].m.vlum[0] = raw[45]; t[n].m.vlum[1] = raw[46] - raw[45];
+                    /* cvClampAndScales = (+0x58, +0xbc, 1 / max(+0x58, 1/512), 1 / max(+0xbc, 1/512))
+                       (0x9c2478 1.0, 0x9e8fbc 0.001953125); cvPowers = (+0x54, +0x8c, +0xb8, 0) */
+                    t[n].m.cclamp[0] = raw[10]; t[n].m.cclamp[1] = raw[35];
+                    t[n].m.cclamp[2] = 1.0f / (raw[10] > 0.001953125f ? raw[10] : 0.001953125f);
+                    t[n].m.cclamp[3] = 1.0f / (raw[35] > 0.001953125f ? raw[35] : 0.001953125f);
+                    t[n].m.dpow = raw[9];
+                }
+                n++;
             }
         }
         o = p + (long)size;
@@ -157,8 +173,22 @@ const CarFxMat *carfx_material(uint32_t hash) {
     return NULL;
 }
 int carfx_loaded(void) { return g_nmats > 0; }
-static const CarFxMat *g_paint_cur;
-void carfx_use_paint(uint32_t material) { g_paint_cur = material ? carfx_material(material) : NULL; }
+static const CarFxMat *g_paint_cur; static int g_paint_fam;
+void carfx_use_paint(uint32_t material) {
+    g_paint_cur = material ? carfx_material(material) : NULL; g_paint_fam = 0;
+    for (int i = 0; g_paint_cur && i < g_nmats; i++) if (&g_mats[i].m == g_paint_cur) g_paint_fam = g_mats[i].fam;
+}
+const CarFxMat *carfx_vinyl(const CarFxMat *m) {
+    if (!m || g_game_cur != 2) return NULL;
+    if (m->vinyl[3] > 0.0f) return m;
+    /* a stand-in: the Carbon paint family of the car's UG2 paint (Carbon's own paint names; the
+       scales are per family, VinylScales.x 0 on every paint), else Carbon DEFAULT */
+    static uint32_t h[4];
+    if (!h[0]) { h[0] = cfx_hash("METPAINTSILVER"); h[1] = cfx_hash("REGPAINTSILVER");
+                 h[2] = cfx_hash("PEARLPAINTWHITE"); h[3] = cfx_hash("DEFAULT"); }
+    const CarFxMat *v = carfx_game_material(m == carfx_paint() ? h[g_paint_fam] : h[3]);
+    return v && v->vinyl[3] > 0.0f ? v : NULL;
+}
 const CarFxMat *carfx_paint(void) {
     if (g_paint_cur) return g_paint_cur;
     return g_have_paint ? &g_paint : carfx_default();

@@ -4560,3 +4560,5 @@ int n2sim_snd_range(const N2Sim *s, float *idle, float *red)
     *idle = msim_GetMinRPM(s->ms); *red = msim_GetRedline(s->ms);
     return *red > *idle + 1.0f;
 }
+/* the car's name (its record's first 32 bytes) */
+void n2sim_car_name(const N2Sim *s, char out[33]) { out[0] = 0; if (s) { memcpy(out, s->rec, 32); out[32] = 0; } }

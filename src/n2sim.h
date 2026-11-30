@@ -334,6 +334,7 @@ void n2sim_msim_render(N2Sim *s, const N2MsRender *r);
 /* Carbon UpdateBodyAnimation (0x7c0c80): roll / pitch DegPerG and DegPerSec x scale (0.5 for the
    player's car in a drift race, else 1) */
 void n2sim_msim_body_scale(N2Sim *s, float scale);
+void n2sim_car_name(const N2Sim *s, char out[33]);
 void n2sim_state(const N2Sim *s, N2State *out);
 
 /* Collision hooks: move the car origin / replace the linear velocity after a

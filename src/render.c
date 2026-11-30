@@ -199,7 +199,8 @@ static const char *VS =
    in view space; same result). */
 #define CARFX_UNIFORMS \
     "uniform vec4 uSH0, uSH1, uSH2, uSH3, uSH4, uSH5, uSH6, uSH7, uSH8, uSH9;\n" \
-    "uniform vec4 uCDiffMin, uCDiffRange; uniform vec3 uCSpecMin, uCSpecRange, uCPow;\n"
+    "uniform vec4 uCDiffMin, uCDiffRange; uniform vec3 uCSpecMin, uCSpecRange, uCPow;\n" \
+    "uniform vec4 uCClamp, uCFlk;\n"
 static const char *VS_CAR =
     GLSL_VS_HEADER
     "attribute vec3 aPos; attribute vec2 aUV; attribute vec3 aNor; attribute vec4 aColor;\n"
@@ -214,12 +215,24 @@ static const char *VS_CAR =
     "  if(uFlipN>0.5) N=-N;\n"
     "  vec3 V=normalize(uCamPos-P); float ndv=max(dot(N,V),0.01);\n"
     "  vec4 D=sh(N); vec3 R=2.0*ndv*N-V; vec4 S=sh(R);\n"
-    "  vec4 dl=uCDiffMin+uCDiffRange*ndv;\n"
-    "  vD=clamp(vec4(D.rgb*dl.rgb,dl.a)*0.5,0.0,1.0);\n"
     "  float sp=pow(ndv,uCPow.x);\n"
     "  vS.rgb=clamp(S.rgb*pow(clamp(S.w,0.0,1.0),uCPow.x)*(uCSpecMin+uCSpecRange*sp)*0.5,0.0,1.0);\n"
-    "  vS.a=pow(ndv,uCPow.y);\n"
     "  vR=vec4(R,ndv); vUV=aUV; vColor=aColor;\n"
+    /* A Carbon car (uCClamp.z > 0): NFSC vs_2_0 0x6a2fd0 / vs_3_0 0x6a3d64, 0x6a4b7c. c = sat(N.E),
+       diffuse w = min(c^Powers.x, Clamp.x) * Clamp.z, envmap w = min(c^Powers.z, Clamp.y) * Clamp.w
+       (uCPow.y = EnvmapPower), oD0 = sat(SH) * (DiffuseMin + DiffuseRange * w), vinyl
+       luminance v1.w = lum(sat SH) * (Flakes.z + Flakes.w * w) in vColor.a.
+       uCClamp = ClampAndScales, uCFlk = (Powers.x, Flakes.z, Flakes.w, 0). Else UG2's car.fx. */
+    "  if(uCClamp.z>0.0){\n"
+    "    float cn=clamp(dot(N,V),0.0,1.0), lc=log2(max(cn,1e-30));\n"
+    "    float dw=min(exp2(lc*uCFlk.x),uCClamp.x)*uCClamp.z, ew=min(exp2(lc*uCPow.y),uCClamp.y)*uCClamp.w;\n"
+    "    vec3 sd=clamp(D.rgb,0.0,1.0); vec4 dl=uCDiffMin+uCDiffRange*dw;\n"
+    "    vD=clamp(vec4(sd*dl.rgb,dl.a)*0.5,0.0,1.0); vS.a=ew;\n"
+    "    vColor.a=dot(sd,vec3(0.2125,0.7154,0.0721))*(uCFlk.y+uCFlk.z*dw);\n"
+    "  } else {\n"
+    "    vec4 dl=uCDiffMin+uCDiffRange*ndv;\n"
+    "    vD=clamp(vec4(D.rgb*dl.rgb,dl.a)*0.5,0.0,1.0); vS.a=pow(ndv,uCPow.y);\n"
+    "  }\n"
     "  gl_Position=uMVP*vec4(aPos,1.0); vDepth=gl_Position.w; }\n";
 /* ps_1_1: r0 = 2*env*(EnvMin + EnvRange*oD1.w) + oD1.rgb; r1 = 2*tex*oD0;
    out = r1 + 2*r0*r1.w, alpha r1.w. The cube is a 3x2 atlas of 64 px faces
@@ -232,6 +245,7 @@ static const char *FS_CAR_HEAD =
     "uniform float uUseTex, uDecal, uAlpha, uVColor, uFogDensity, uFogK, uFogFloor, uTextureAlpha, uRimTint;\n"
     "uniform float uDofW;\n"
     "uniform vec3 uColor, uFogColor, uEmissive, uCEnvMin, uCEnvRange;\n"
+    "uniform vec4 uCVinyl, uCVLum;\n"
     "vec2 cubeuv(vec3 r){\n"
     "  vec3 a=abs(r); vec2 uv; float fcol; float frow;\n"
     "  if(a.x>=a.y && a.x>=a.z){ uv=vec2(r.x>0.0?-r.y:r.y, r.z)/a.x; fcol=r.x>0.0?0.0:1.0; frow=0.0; }\n"
@@ -242,14 +256,27 @@ static const char *FS_CAR_HEAD =
     "void main(){\n"
     "  float fd=vDepth*uFogDensity; float fog=clamp(1.0-fd+uFogK,uFogFloor,1.0);\n";
 static const char *FS_CAR_FETCH = "  vec4 t=texture2D(uTex,vUV);\n";
+/* r0 / r1 / c of the ps_1_1 above, with the Carbon car effect's vinyl terms (NFSC ps_2_0
+   0x6a29e4; cvVinylScales set per light material by 0x71e030 = (DiffuseVinylScale +0x60,
+   SpecularVinylScale +0x94, EnvmapVinylScale +0xc0, 0), cvFlakes.zw = vinyl luminance min,
+   max - min (+0xe4, +0xe8)): diffuse = lerp(v0, lerp(v1.w, v0, VS.x) * tex, tex.a), specular
+   x (1 - min(tex.a, max(VS.y, 0))), 2 * env * oD1 x (1 - min(tex.a, max(VS.z, 0))), v1.w =
+   (Flakes.z + Flakes.w * N.E) x lum(SH). uCVinyl = (1 - VS.x, VS.y, VS.z, 1) on a Carbon car,
+   0 otherwise (then va = 1 and every term is UG2's: same pixels); uCVLum = (lum min, range,
+   v0 takes the paint colour). */
+#define FS_CAR_VINYL \
+    "  float va=mix(1.0,t.a*uUseTex,uCVinyl.w);\n" \
+    "  vec3 r0=clamp(2.0*env*(uCEnvMin+uCEnvRange*vS.a)*(1.0-min(va,max(uCVinyl.z,0.0)))+vS.rgb*(1.0-min(va,max(uCVinyl.y,0.0))),0.0,1.0);\n" \
+    "  vec4 r1=clamp(2.0*tex*vD,0.0,1.0);\n" \
+    "  vec3 vl=mix(2.0*vD.rgb,vec3(vColor.a),uCVinyl.x);\n" \
+    "  vec3 v0=mix(vec3(1.0),uColor,max(uCVLum.z,1.0-uUseTex))*2.0*vD.rgb;\n" \
+    "  vec3 c=clamp(clamp(mix(v0,vl*mix(tex.rgb,t.rgb,uCVinyl.w*uDecal),va),0.0,1.0)+2.0*r0*mix(r1.a,1.0,uCVinyl.w),0.0,1.0);\n"
 static const char *FS_CAR_TAIL =
     "  vec4 tex=uUseTex>0.5?(uDecal>0.5?vec4(mix(uColor,t.rgb,t.a),1.0):t):vec4(uColor,1.0);\n"
     "  if(uVColor>1.5) tex.rgb*=vColor.rgb;\n"
     "  if(uRimTint>0.001){ float l=dot(t.rgb,vec3(0.299,0.587,0.114)); tex.rgb=mix(tex.rgb,uColor*(0.25+1.5*l),uRimTint); }\n"
     "  vec3 env=texture2D(uEnvTex,cubeuv(vR.xyz)).rgb;\n"
-    "  vec3 r0=clamp(2.0*env*(uCEnvMin+uCEnvRange*vS.a)+vS.rgb,0.0,1.0);\n"
-    "  vec4 r1=clamp(2.0*tex*vD,0.0,1.0);\n"
-    "  vec3 c=clamp(r1.rgb+2.0*r0*r1.a,0.0,1.0);\n"
+    FS_CAR_VINYL
     /* a textured lamp glows where its art is bright (the bulbs), not over the whole housing */
     "  if(dot(uEmissive,uEmissive)>0.0) c+=uEmissive*(0.55+0.45*vR.w)*(uUseTex>0.5?clamp(2.0*dot(t.rgb,vec3(0.299,0.587,0.114)),0.0,1.0):1.0);\n"
     "  float a=uTextureAlpha>0.5?r1.a*uAlpha:uAlpha;\n"
@@ -261,9 +288,7 @@ static const char *FS_CAR_TAIL =
    texture fetch: untextured parts never read t). uTextureAlpha is 0 or 1. */
 static const char *FS_CAR_PLAIN_TAIL =
     "  vec3 env=texture2D(uEnvTex,cubeuv(vR.xyz)).rgb;\n"
-    "  vec3 r0=clamp(2.0*env*(uCEnvMin+uCEnvRange*vS.a)+vS.rgb,0.0,1.0);\n"
-    "  vec4 r1=clamp(2.0*tex*vD,0.0,1.0);\n"
-    "  vec3 c=clamp(r1.rgb+2.0*r0*r1.a,0.0,1.0);\n"
+    FS_CAR_VINYL
     "  float a=uAlpha*mix(1.0,r1.a,uTextureAlpha);\n"
     "  gl_FragColor=vec4(mix(uFogColor,c,fog)," DOF_ALPHA("a") ");\n}\n";
 
@@ -296,6 +321,7 @@ static const char *FS =
     "uniform float uCarFx;\n"
     CARFX_UNIFORMS
     "uniform vec3 uCEnvMin, uCEnvRange;\n"
+    "uniform vec4 uCVinyl, uCVLum;\n"
     "uniform vec4 uHeadPos[2];\n"
     "uniform vec3 uHeadForward, uHeadRight, uHeadUp;\n"
     "uniform vec4 uHeadShape;\n" /* horizontal/vertical spread, downward slope, range */
@@ -339,7 +365,7 @@ static const char *FS =
     "    gl_FragColor=vec4(vec3(vUV.x,vUV.y,0.2)*mix(0.35,1.0,grid),1.0); return;\n"
     "  }\n"
     "  if(uCarFx>1.5){ gl_FragColor=uSH0+uSH1+uSH2+uSH3+uSH4+uSH5+uSH6+uSH7+uSH8+uSH9+uCDiffMin+uCDiffRange\n"
-    "    +vec4(uCSpecMin+uCSpecRange+uCPow+uCEnvMin+uCEnvRange,0.0); return; }\n"
+    "    +vec4(uCSpecMin+uCSpecRange+uCPow+uCEnvMin+uCEnvRange,0.0)+uCVinyl+uCVLum+uCClamp+uCFlk; return; }\n"
     /* world.fx linear fog: clamp((250 - viewZ) / (250 - start), floor, 1), with
        uFogDensity = 1/(250-start) and uFogK = start*uFogDensity; density 0 = none */
     "  float fd = vDepth*uFogDensity;\n"
@@ -1101,7 +1127,7 @@ static const char *const g_variant_names[] = {
     "uAlphaTest", "uTextureAlpha", "uEmissiveTex", "uFresnel", "uClearcoat", "uFogK", "uFogFloor",
     "uCarFx", "uSH0", "uSH1", "uSH2", "uSH3", "uSH4", "uSH5", "uSH6", "uSH7", "uSH8", "uSH9",
     "uCDiffMin", "uCDiffRange", "uCSpecMin", "uCSpecRange", "uCPow", "uCEnvMin", "uCEnvRange",
-    "uDofW", "uUFlip" };
+    "uDofW", "uUFlip", "uCVinyl", "uCVLum", "uCClamp", "uCFlk" };
 
 static void variant_fs(int key, char *s, size_t cap) {
     int cut = key >= 10 && key < 18, bits = cut ? key - 10 : key;
@@ -1201,7 +1227,7 @@ static void render_main_variants(void) {
         int is_car = key >= 21 && key <= 27;   /* 31: glow / HUD without the discard */
         if (key == 26 || key == 27)   /* car.fx without per-pixel selects */
             snprintf(fs, sizeof fs, "%s%s%s", FS_CAR_HEAD,
-                     key == 26 ? "  vec4 t=texture2D(uTex,vUV); vec4 tex=t;\n" : "  vec4 tex=vec4(uColor,1.0);\n",
+                     key == 26 ? "  vec4 t=texture2D(uTex,vUV); vec4 tex=t;\n" : "  vec4 tex=vec4(uColor,1.0); vec4 t=tex;\n",
                      FS_CAR_PLAIN_TAIL);
         else if (is_car)   /* car.fx; 22 keeps the alpha-test discard (cut-out rims) */
             snprintf(fs, sizeof fs, "%s%s%s%s", FS_CAR_HEAD, FS_CAR_FETCH,
@@ -4616,8 +4642,8 @@ void draw_gpumesh(GpuMesh *g) {
 /* ---- car.fx state (see carfx.c) ---- */
 static struct {
     int checked, enabled, active;
-    GLint fx, sh[10], dmin, drange, smin, srange, pw, emin, erange;
-    const CarFxMat *last;
+    GLint fx, sh[10], dmin, drange, smin, srange, pw, emin, erange, vin, vlum, ccl, cfl;
+    const CarFxMat *last, *lastv; int lastpaint;
 } g_cfx;
 int render_carfx_enabled(void) {
     if (!g_cfx.checked) {
@@ -4641,6 +4667,10 @@ void render_carfx_begin(const RProg *r) {
         g_cfx.pw = glGetUniformLocation(r->prog, "uCPow");
         g_cfx.emin = glGetUniformLocation(r->prog, "uCEnvMin");
         g_cfx.erange = glGetUniformLocation(r->prog, "uCEnvRange");
+        g_cfx.vin = glGetUniformLocation(r->prog, "uCVinyl");
+        g_cfx.vlum = glGetUniformLocation(r->prog, "uCVLum");
+        g_cfx.ccl = glGetUniformLocation(r->prog, "uCClamp");
+        g_cfx.cfl = glGetUniformLocation(r->prog, "uCFlk");
         int ok = g_cfx.fx != -1 && g_cfx.sh[9] != -1 && g_cfx.erange != -1 && g_cfx.dmin != -1;
         printf("car shading: uniforms %s\n", ok ? "ok" : "MISSING (main program dropped them)");
         if (!ok) g_cfx.fx = -1;
@@ -4651,6 +4681,9 @@ void render_carfx_begin(const RProg *r) {
     glActiveTexture(GL_TEXTURE0);
     glUniform1f(g_cfx.fx, 1.0f);
     g_cfx.active = 1; g_cfx.last = NULL;
+    {   static const float z[4] = { 0, 0, 0, 0 };   /* no vinyl terms until a Carbon part */
+        glUniform4fv(g_cfx.vin, 1, z); glUniform4fv(g_cfx.vlum, 1, z);
+        glUniform4fv(g_cfx.ccl, 1, z); glUniform4fv(g_cfx.cfl, 1, z); g_cfx.lastv = NULL; g_cfx.lastpaint = 0; }
     carfx_use_game(0);   /* the caller names a MW / Carbon car's game after this */
 }
 void render_carfx_sh(const float sh[10][4]) {
@@ -4672,6 +4705,19 @@ void render_carfx_part(uint32_t material, int cat) {
     const CarFxMat *m = material && !swapped ? carfx_game_material(material) : NULL;   /* MW / Carbon car: its own game's */
     if (!m && material && !swapped) m = carfx_material(material);
     if (!m) m = swapped || cat == N2_CAR_BODY || cat == N2_CAR_MISC ? carfx_paint() : carfx_default();
+    {   /* a Carbon car's vinyl terms (FS_CAR_VINYL); v0 takes the paint colour on the paint slot only */
+        const CarFxMat *v = carfx_vinyl(m); int paint = m == carfx_paint();
+        if (v != g_cfx.lastv || paint != g_cfx.lastpaint) {
+            static const float z[4] = { 0, 0, 0, 0 };
+            float l[4] = { v ? v->vlum[0] : 0.0f, v ? v->vlum[1] : 0.0f, (float)paint, 0.0f };
+            glUniform4fv(g_cfx.vin, 1, v ? v->vinyl : z); glUniform4fv(g_cfx.vlum, 1, l);
+            if (v != g_cfx.lastv) {   /* VS_CAR's Carbon lighting terms: the Carbon material's (a stand-in's family) */
+                float f[4] = { v ? v->dpow : 0.0f, v ? v->vlum[0] : 0.0f, v ? v->vlum[1] : 0.0f, 0.0f };
+                glUniform4fv(g_cfx.ccl, 1, v ? v->cclamp : z); glUniform4fv(g_cfx.cfl, 1, f);
+            }
+            g_cfx.lastv = v; g_cfx.lastpaint = paint;
+        }
+    }
     if (m == g_cfx.last) return;
     g_cfx.last = m;
     glUniform4fv(g_cfx.dmin, 1, m->diff_min);

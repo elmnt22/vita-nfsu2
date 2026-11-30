@@ -11,6 +11,12 @@ typedef struct {
     float spec_min[3], spec_range[3];
     float env_min[3], env_range[3];
     float spec_pow, env_pow;
+    /* Carbon only (cvVinylScales / cvFlakes.zw, NFSC 0x71e030): 1 - diffuse vinyl scale, specular,
+       envmap vinyl scale, 1; vinyl luminance min, max - min. All 0 on UG2 / MW materials. */
+    float vinyl[4], vlum[2];
+    /* Carbon only: cvClampAndScales (diffuse clamp, envmap clamp, 1 / max(each, 1/512)) and
+       cvPowers.x (diffuse power), NFSC 0x71e030. Unused (0) elsewhere. */
+    float cclamp[4], dpow;
 } CarFxMat;
 
 typedef struct { float pos[3], r_in, r_out; uint32_t rgba; } CarFxLight;
@@ -39,6 +45,10 @@ void carfx_use_paint(uint32_t material);
 int carfx_load_game_materials(int game, const unsigned char *d, long len);
 void carfx_use_game(int game);
 const CarFxMat *carfx_game_material(uint32_t hash);
+/* the Carbon vinyl terms for material m on the car being drawn: m's own on a Carbon material; the
+   Carbon paint family of the car's paint (MET / REG / PEARL by its UG2 name) for the paint
+   slot, Carbon DEFAULT for any other stand-in; NULL off a Carbon car */
+const CarFxMat *carfx_vinyl(const CarFxMat *m);
 /* Fallback for parts with no usable material: "DEFAULT". */
 const CarFxMat *carfx_default(void);
 
