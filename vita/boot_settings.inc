@@ -77,6 +77,26 @@ enum { STG_UP = 1, STG_DOWN = 2, STG_LEFT = 4, STG_RIGHT = 8, STG_CROSS = 16, ST
 #define BS_XPOFF  "ux0:data/NFSU2/expansion/off.txt"      /* = xpcity.c XP_OFF */
 #define BS_CARSON  "ux0:data/NFSU2/expansion/cars_on.txt"  /* = addcar.c AC_SWITCH */
 #define BS_CARSOFF "ux0:data/NFSU2/expansion/cars_off.txt" /* = addcar.c AC_OFF */
+/* the add-on cars' source folders (addcar.c k_cars, tools/gen_xp_cars_manifest.py) */
+static const char *const k_bs_mwcars[] = {
+    "911GT2", "911TURBO", "997S", "A4", "BMWM3", "BMWM3GTR", "BMWM3GTRE46", "CAMARO", "CARRERAGT", "CAYMANS",
+    "CLIO", "CLK500", "COBALTSS", "CORVETTE", "CORVETTEC6R", "CTS", "DB9", "ECLIPSEGT", "ELISE", "FORDGT",
+    "GALLARDO", "GTI", "IMPREZAWRX", "MONARO", "MURCIELAGO", "PUNTO", "RX8SPEEDT", "SL500", "SL65", "SLR",
+    "VIPER",
+    NULL };
+static const char *const k_bs_cbcars[] = {
+    "300C", "997GT3RS", "997TT", "BRERA", "CAMARON", "CCX", "CHALLENGER71", "CHALLENGERN", "CHARGER06",
+    "CHARGER69", "CHEVELLE", "CORVETTEZ06", "CUDA", "EUROPA", "JAGUARXK", "LANCEREVO9", "MAZDASPEED3", "MR2",
+    "MURCIELAGO640", "MUSTANGSHLBYN", "MUSTANGSHLBYO", "R32", "R8", "ROADRUNNER", "ZONDA",
+    NULL };
+static int bs_any_car(const char *game, const char *const *dirs) {
+    char p[160];
+    for (; *dirs; dirs++) {
+        snprintf(p, sizeof p, "ux0:data/NFSU2/expansion/%s/CARS/%s/GEOMETRY.BIN", game, *dirs);
+        if (bs_exists(p)) return 1;
+    }
+    return 0;
+}
 
 /* one rasterised glyph: w x h coverage, left = pen to bitmap's left edge,
    top = baseline to bitmap's top edge (up positive), adv = pen advance */
@@ -781,9 +801,10 @@ static void boot_settings_run(void) {
     u.xp_city[1] = raw1 || bs_exists("ux0:data/NFSU2/TRACKS/STREAML5RA.xp");
     /* on: the switch, or raw files dropped in and not ticked off (= xpcity_enabled) */
     u.xp = bs_exists(BS_XP) || ((raw0 || raw1) && !bs_exists(BS_XPOFF));
-    /* cars: one car of each game's list (= addcar_files_present / addcar_enabled) */
-    u.xp_cars[0] = bs_exists("ux0:data/NFSU2/expansion/mw/CARS/CARRERAGT/GEOMETRY.BIN");
-    u.xp_cars[1] = bs_exists("ux0:data/NFSU2/expansion/carbon/CARS/ZONDA/GEOMETRY.BIN");
+    /* cars: any car of each game's list (= addcar_files_present / addcar_enabled): a hand
+       copy may hold only some of them */
+    u.xp_cars[0] = bs_any_car("mw", k_bs_mwcars);
+    u.xp_cars[1] = bs_any_car("carbon", k_bs_cbcars);
     u.xpcars = bs_exists(BS_CARSON) || ((u.xp_cars[0] || u.xp_cars[1]) && !bs_exists(BS_CARSOFF));
     int quit = 0;
     unsigned prev = bs_pad();   /* the L+R that opened the screen is not a press */
