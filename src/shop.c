@@ -5972,7 +5972,15 @@ static int liv_walk(const Shop *s, const LiverySpec *b, const LiverySpec *a) {
     if (a->paint && a->paint != b->paint) sum += liv_price_of(s->liv_paints, s->liv_npaints, a->paint);
     for (int l = 0; l < liv_nlayers(s); l++) {
         uint32_t v = liv_layer_used(s, a, l);
-        if (v && v != liv_layer_used(s, b, l)) sum += liv_price_of(s->liv_items, s->liv_nitems, v);
+        if (v && v != liv_layer_used(s, b, l)) {
+            int pr = liv_price_of(s->liv_items, s->liv_nitems, v);
+            /* a preset's own vinyl that the car's list doesn't sell (Carbon's crew / boss art):
+               its game never prices it alone, so it costs what the cheapest vinyl does */
+            if (!liv_item(s, v))
+                for (int i = 0; i < s->liv_nitems; i++)
+                    if (s->liv_items[i].price > 0 && (!pr || s->liv_items[i].price < pr)) pr = s->liv_items[i].price;
+            sum += pr;
+        }
     }
     for (int z = 0; z < LIVERY_DECAL_ZONES; z++)
         for (int j = 0; j < LIVERY_DECAL_SLOTS; j++)

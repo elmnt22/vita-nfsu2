@@ -227,12 +227,31 @@ void livery_preset_label(const LiveryPreset *p, char *out, int cap)
     else if (sscanf(n, "BL%d", &num) == 1 && num > 0) snprintf(out, (size_t)cap, "Blacklist #%d", num);
     else if (sscanf(n, "CS_CAR_%d", &num) == 1) snprintf(out, (size_t)cap, "Challenge %d", num);
     else if (!strncmp(n, "CE_", 3)) snprintf(out, (size_t)cap, "Collector's Edition");
-    else {
+    /* Carbon: CS_<CAR> = the car's Challenge Series ride; T<n>_[<CLASS>_]<CREW> = a crew
+       member's ride at tier n; BONUS_* = MW's bonus cars */
+    else if (!strncmp(n, "CS_", 3)) snprintf(out, (size_t)cap, "Challenge");
+    else if (!strncmp(n, "BONUS_", 6)) snprintf(out, (size_t)cap, "Bonus");
+    else if (!strcmp(n, "CastrolGT")) snprintf(out, (size_t)cap, "Castrol");
+    else if (n[0] == 'T' && n[1] >= '1' && n[1] <= '9' && n[2] == '_') {
+        const char *who = strrchr(n, '_') + 1;
+        char w[24]; int o = 0;
+        for (; who[o] && o < (int)sizeof w - 1; o++) w[o] = o ? (char)tolower((unsigned char)who[o]) : who[o];
+        w[o] = 0;
+        snprintf(out, (size_t)cap, "%s, tier %c", w, n[1]);
+    } else {
+        /* the bare name, without the car's own name around it (BMWM3GTRE46_CROSSCHASE) */
+        size_t cl = strlen(p->car);
+        if (cl && cl + 1 < l && !strncmp(n, p->car, cl) && n[cl] == '_') n += cl + 1;
+        if (!strcmp(n, "CROSSCHASE")) n = "CROSS_CHASE";
+        if (!strncmp(n, "OPM_", 4)) { snprintf(out, (size_t)cap, "Magazine demo"); return; }
         int o = 0, up = 1;
         for (const char *q = n; *q && o < cap - 1; q++) {
             char c = *q == '_' ? ' ' : *q;
+            /* short words stay capitals (GT, WRX, ROG): they're initials */
+            size_t wl = q == n || q[-1] == '_' ? strcspn(q, "_") : 0;
+            if (wl && wl <= 3) up = 2;
             out[o++] = up ? (char)toupper((unsigned char)c) : (char)tolower((unsigned char)c);
-            up = c == ' ';
+            if (c == ' ') up = 1; else if (up == 1) up = 0;
         }
         out[o] = 0;
     }
