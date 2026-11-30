@@ -5907,7 +5907,7 @@ static void decal_input(Shop *s, int key) {
    liv_fit the setup, liv_prev what the car shows; each config carries its spec as a content id
    (LIVERY_CFG_ID, livery_store.h), so the turntable, the garage line and the setup's change
    check stay UG2's own. Carbon fills the same livery.h calls; what it needs beyond them is
-   marked TODO(Carbon). */
+   noted where it differs. */
 
 static int liv_is_empty(const LiverySpec *p) {
     if (p->paint || p->vinyl || p->precomp) return 0;
@@ -5939,10 +5939,12 @@ static void liv_set_vinyl(const Shop *s, LiverySpec *p, int l, uint32_t part) {
         return;
     }
     LiveryCbLayer *c = &p->cb[l];
-    memset(c, 0, sizeof *c);   /* TODO(Carbon): the transform and the S / V bytes the exe's vinyl
-                                  screen gives a new layer (LIVERY_RE_CB.md); 0 = identity, swatch 0
-                                  = the vinyl's own colours */
+    /* a new Carbon layer as the exe adds one: transform 0 = the vinyl's own placement on this
+       car (the catalogue's), swatch 0 = its own colours (S / V then unused), mirrored as its
+       MIRROR attribute says. Carbon's transform / S / V editing has no UG2 screen. */
+    memset(c, 0, sizeof *c);
     p->cb_mirror &= ~(1u << l);
+    if (part && livery_cb_vinyl_mirror(part)) p->cb_mirror |= 1u << l;
     c->vinyl = part;
     if (part && l >= p->cb_n) p->cb_n = l + 1;
     while (p->cb_n > 0 && !p->cb[p->cb_n - 1].vinyl) p->cb_n--;
@@ -5963,7 +5965,8 @@ static int liv_price_of(const LiveryItem *it, int n, uint32_t part) {
 }
 /* what a setup costs over the installed livery, at the car's game's prices (LIVERY_RE_MW.md 4:
    the vinyl by its level, the paint by its brand, each decal); vinyl colours are free, as UG2's
-   (DoesPaintPartHaveCost). TODO(Carbon): its own price rule per layer, if it differs */
+   (DoesPaintPartHaveCost). Carbon: the same walk per layer, at the MW rule's prices
+   (livery_cbdb.c k_cb_vinyl_price: Carbon's own were not found) */
 static int liv_walk(const Shop *s, const LiverySpec *b, const LiverySpec *a) {
     int sum = 0;
     if (a->paint && a->paint != b->paint) sum += liv_price_of(s->liv_paints, s->liv_npaints, a->paint);
@@ -6018,9 +6021,27 @@ static void liv_show(Shop *s) {
 static void liv_fit_sync(Shop *s) { LIVERY_CFG_ID(&s->fitted) = liv_id(&s->liv_fit); }
 /* request_preview: the preview config and liv_prev agree. A config copied in (the setup, the
    installed one) brings its spec; an edit of liv_prev (a colour) gets its id */
+/* Carbon: a colour slot's S and V bytes replace the picked swatch's own (0x7d09d0, LIVERY_RE_CB.md
+   C). The exe's picker sets them with its sliders; UG2's screen has none, so a newly picked
+   swatch takes its own S and V (the colour the grid shows), an unchanged one keeps the layer's */
+static void liv_cb_sv(Shop *s) {
+    int l = s->vmode;
+    if (s->liv_game != LIVERY_GAME_CARBON || l < 0 || l >= LIVERY_CB_LAYERS) return;
+    LiveryCbLayer *p = &s->liv_prev.cb[l]; const LiveryCbLayer *f = &s->liv_fit.cb[l];
+    for (int c = 0; c < 4; c++) {
+        if (p->vinyl == f->vinyl && p->swatch[c] == f->swatch[c]) { p->sat[c] = f->sat[c]; p->val[c] = f->val[c]; continue; }
+        const LiveryItem *it = NULL;
+        for (int k = 0; p->swatch[c] && k < s->liv_ncols && !it; k++) if (s->liv_cols[k].part == p->swatch[c]) it = &s->liv_cols[k];
+        int mx = 0, mn = 255;
+        for (int b = 0; it && b < 3; b++) { if (it->rgba[b] > mx) mx = it->rgba[b]; if (it->rgba[b] < mn) mn = it->rgba[b]; }
+        p->val[c] = (unsigned char)mx;
+        p->sat[c] = (unsigned char)(mx ? ((mx - mn) * 255 + mx / 2) / mx : 0);
+    }
+}
 static void liv_sync(Shop *s) {
     if (!s->liv_game || strcmp(s->liv_car, s->car)) return;
     uint32_t pid = LIVERY_CFG_ID(&s->preview);
+    if (pid == s->liv_prev_id) liv_cb_sv(s);
     if (pid == s->liv_prev_id) LIVERY_CFG_ID(&s->preview) = liv_id(&s->liv_prev);
     else if (pid == LIVERY_CFG_ID(&s->fitted)) s->liv_prev = s->liv_fit;
     else if (pid == LIVERY_CFG_ID(&s->gfx_base)) s->liv_prev = s->liv_base;
@@ -6093,7 +6114,7 @@ static void liv_vlay_build(Shop *s) {
     for (int l = 0; l < n; l++) {
         ShopEntry *e = &s->liv_lay_e[l];
         e->str = l < VINYL_LAYERS ? 0x27b8f0ddu + (uint32_t)l : liv_layer_label(s, l);
-        e->tex = l < VINYL_LAYERS ? e->str : 0x27b8f0ddu + VINYL_LAYERS - 1;   /* TODO(Carbon): icons past layer 4 */
+        e->tex = l < VINYL_LAYERS ? e->str : 0x27b8f0ddu + VINYL_LAYERS - 1;   /* UG2 has four layer icons: the fourth stands in */
         e->group = 0x40 + (l & 3);
         const LiveryItem *it = liv_item(s, liv_layer_used(s, &s->liv_fit, l));
         if (it) e->tex = liv_group_icon(s, it->group);
@@ -6192,8 +6213,8 @@ static void liv_colours_enter(Shop *s, const ShopPart *q) {
         s->liv_vcol_e[c].group = 0x4d + c;
     }
     s->liv_page = -1;
-    /* TODO(Carbon): its colour slots' S / V bytes (cb[l].sat / val) and the layer's transform
-       (xf: move, rotate, shear, scale, mirror) have no UG2 screen; they keep the vinyl's */
+    /* Carbon: the slots' S / V bytes follow the picked swatch (liv_cb_sv); the layer's transform
+       (move, rotate, shear, scale, mirror) has no UG2 screen and keeps the vinyl's placement */
     paint_enter_with(s, s->liv_vcol_e, n, s->vlayer);
 }
 /* UI_Paint's grid holds 60 swatches (PAINT_SWATCH_1..60): the game's list in pages of 60 */

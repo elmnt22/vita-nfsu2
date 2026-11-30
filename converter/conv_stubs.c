@@ -18,6 +18,7 @@ int livery_available(const char *car) { (void)car; return 0; }
 STUB(livery_colour_list) STUB(livery_decal_list) STUB(livery_decal_zone_label) STUB(livery_part_by_name)
 STUB(livery_part_name) STUB(livery_preset_label) STUB(livery_presets_unique) STUB(livery_store_get)
 STUB(livery_store_put) STUB(livery_vinyl_groups) STUB(livery_vinyl_slots) STUB(livery_vinyls)
+STUB(livery_cb_vinyl_mirror)
 
 /* shop.c links in for its screens' cache (shop_build_cache); the rest of
  * the shop reaches career, profile, performance, music and HUD code the

@@ -173,6 +173,7 @@ int livery_cb_available(const char *src);
 int livery_cb_base_colour(const LiverySpec *spec, unsigned char rgba[4]);
 uint32_t livery_cb_key(const LiverySpec *spec);
 int livery_cb_pending(const char *src, const LiverySpec *spec);
+int livery_cb_vinyl_mirror(uint32_t vinyl);   /* its MIRROR attribute: a new layer's mirror bit */
 int livery_cbdb_presets(const char *src, LiveryPreset *out, int cap);
 int livery_cbdb_preset_find(const char *name, LiveryPreset *out);
 uint32_t livery_cbdb_part_by_name(int kind, const char *name);

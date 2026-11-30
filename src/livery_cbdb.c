@@ -435,6 +435,14 @@ static int listed(const CbVinyl *v, uint32_t ch, uint32_t bh)
     if (v->group == CAMO_GROUP || v->group == PINSTRIPE_GROUP) return 0;   /* Collector's Edition only */
     return 1;
 }
+/* Prices. Carbon's own costs were not found: its vinyl parts carry no price attribute, and its
+   GLOBAL/FE_ATTRIB.bin has vinyls_<category> collections but no {Level, ?, f32 Cost} arrays like
+   MW's (LIVERY_RE_CB.md I). The MW rule stands in (LIVERY_RE_MW.md 4, FE_ATTRIB vinyls / paint),
+   keyed by the vinyl's tier (PARTID_UPGRADE_GROUP bits 5-7) as MW level tier + 1: tier 0 500,
+   FLAME tier 1 600, tier 2 700; every body paint is an L1 swatch, so 500. */
+static const int k_cb_vinyl_price[8] = { 0, 500, 600, 700, 800, 1000, 1200, 1500 };
+static const int k_cb_paint_price = 500;
+
 int livery_cbdb_vinyl_groups(LiveryGroup *out, int cap)
 {
     if (!cbdb_load()) return 0;
@@ -469,24 +477,45 @@ int livery_cbdb_vinyls(const char *src, LiveryItem *out, int cap)
             snprintf(it->name, sizeof it->name, "%s", l ? l : v->name);
             snprintf(it->tex, sizeof it->tex, "%s", v->name);
             it->group = g; it->level = (int)(v->upg >> 5 & 7);
-            it->price = 0;                     /* Carbon prices: UNKNOWN (LIVERY_RE_CB.md) */
+            it->price = k_cb_vinyl_price[(it->level + 1) & 7];
             it->pickers = v->ncol;
         }
     return n;
 }
+/* a swatch's family: 1 SWATCH_COLORnn (the vinyl colour slots and the presets' paints), 2 a body
+   paint type (GLOSS / METALLIC / PEARL / MATTE / CANDY / CHROME / IRID _L1_COLORnn), 0 other
+   (rim MAG*, COP, TRAFFIC, VINYL_L1_*) */
+static int swatch_kind(const char *nm)
+{
+    static const char *const paint[] = { "GLOSS_", "METALLIC_", "PEARL_", "MATTE_", "CANDY_", "CHROME_", "IRID_" };
+    if (!strncmp(nm, "SWATCH_COLOR", 12)) return 1;
+    for (int k = 0; k < (int)(sizeof paint / sizeof *paint); k++)
+        if (!strncmp(nm, paint[k], strlen(paint[k])) && strstr(nm, "_L1_COLOR")) return 2;
+    return 0;
+}
+/* 'c' vinyl colours: SWATCH_COLORnn; 'p' body paints: the paint types, then SWATCH_COLORnn */
 int livery_cbdb_colour_list(int kind, LiveryItem *out, int cap)
 {
-    (void)kind;                                /* Carbon paints and vinyl colours are both swatches */
     if (!cbdb_load()) return 0;
     int n = 0;
+    for (int pass = kind == 'p' ? 2 : 1; pass >= 1; pass--)
     for (int i = 0; i < g_nsw && n < cap; i++) {
+        if (swatch_kind(g_sw[i].name) != pass) continue;
         LiveryItem *it = &out[n++];
         memset(it, 0, sizeof *it);
         it->part = g_sw[i].hash;
         snprintf(it->name, sizeof it->name, "%s", g_sw[i].name);
         memcpy(it->rgba, g_sw[i].rgb, 3); it->rgba[3] = 255;
+        it->level = 1;
+        if (kind == 'p') it->price = k_cb_paint_price;   /* vinyl colours are free, as UG2's */
     }
     return n;
+}
+/* a newly added layer's mirror bit: the vinyl part's MIRROR (the likely source, LIVERY_RE_CB.md F) */
+int livery_cb_vinyl_mirror(uint32_t vinyl)
+{
+    const CbVinyl *v = cbdb_load() ? cbdb_vinyl(vinyl) : NULL;
+    return v && v->mirror == 1;
 }
 int livery_cbdb_vinyl_slots(uint32_t vinyl, LiverySlot *out, int cap)
 {

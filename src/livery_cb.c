@@ -916,7 +916,11 @@ int livery_cb_build(const char *src, const LiverySpec *spec, unsigned char *rgba
     uint32_t key = livery_cb_key(spec);
     const long N = (long)TW * TH;
 #ifndef CB_NO_THREAD
-    job_collect();
+    if (g_job.th) {   /* one render at a time: a bake still on the worker lands first */
+        SDL_WaitThread(g_job.th, NULL); g_job.th = NULL;
+        cache_put(g_job.src, &g_job.spec, g_job.key, g_job.tgt, g_job.drawn, g_job.npath, g_job.ms, "on the worker");
+        g_job.tgt = NULL;
+    }
 #endif
     if (!cache_hit(cbdb_hash(src), key, spec)) {
         unsigned char *tgt = (unsigned char *)malloc((size_t)N * 4);
