@@ -8,6 +8,11 @@ The goal is to play like the real game. Menus, HUD, sounds, handling, camera
 and controls are rebuilt 1:1 from the shipped game data and from reverse
 engineering of the PC executable (`SPEED2.EXE` v1.2). Nothing is redesigned.
 
+**New in v0.3.1: Most Wanted and Carbon cars.** With those games' PC files
+on the memory card, 56 of their cars join Underground 2, each with its own
+body kits, sounds and liveries. The game now also renders at the Vita's
+native 960x544. See [Add-on cars](#add-on-cars-from-most-wanted-and-carbon).
+
 **New in v0.3.0: nothing to convert.** The game streams Bayview, every race
 track and both World Expansion cities straight from the original game files,
 like the PC game does: just copy the game folders over. Less pop-in, fewer
@@ -114,7 +119,8 @@ Disclosure: Whilst I know a bit of programming and coding, I used AI to help acc
   have it yet, extract it with **ShaRKBR33D**.
 - About **1.7 GB** free on the memory card for the game data, plus a few
   dozen MB the game adds for its own caches.
-- For the World Expansion only: about **1.8 GB** more, and your own PC copy
+- For the World Expansion only: about **1.8 GB** more for the cities and
+  **850 MB** for the add-on cars, and your own PC copy
   of **Need for Speed Most Wanted (2005)** and/or **Need for Speed Carbon**
   (see [World Expansion](#world-expansion-rockport-and-palmont)).
 - For trophies only: the **[NoTrpDrm](https://github.com/Yoti/psv_notrpdrm)**
@@ -283,6 +289,8 @@ Carbon's pursuit knockout events.
   repository or the VPK; you copy the files from your own install.
 - About **1.8 GB** more on the memory card for both cities (the game files
   themselves; nothing is converted).
+- For the add-on cars: about **850 MB** more for both games (about 610 MB of
+  game files plus about 240 MB the game prepares from them once).
 
 ### Setting it up
 
@@ -328,18 +336,32 @@ each city takes a few minutes longer while the game prepares its roads,
 collision and events (shown in % on the loading screen); later trips load
 normally.
 
-To hide the cities again, untick **Rockport and Palmont** under **World
-Expansion** in [Settings](#settings). Your Underground 2 career is untouched
+To hide the cities again, untick **World Expansion: Maps** in
+[Settings](#settings). Your Underground 2 career is untouched
 either way.
 
 Older releases converted the cities on the PC. That is no longer needed:
 those converted files are deleted on the first boot to free the space, and
 the original files above are used instead.
 
-### Add-on cars: copying them by hand
+### Add-on cars from Most Wanted and Carbon
 
-The Prep Tool's **World Expansion too** also sends the Most Wanted and
-Carbon cars. To copy them yourself instead, copy these from your PC install
+The same installs also give you **56 more cars**: 31 from Most Wanted and 25
+from Carbon (only those Underground 2 doesn't already have). They appear in
+Quick Race, the Car Shop, the garage and the career car lot, with their own
+body kits, rims, paint, engine sounds and liveries: each game's own vinyls,
+colours and decals, and preset looks such as Most Wanted's cover M3 GTR. The
+presets are also offered as variants at Quick Race car select. They drive on
+Underground 2's handling, using each car's own stats. As opponents, they only
+race in their own game's city. Your liveries are kept in separate files next
+to your save, so the save format doesn't change.
+
+The Prep Tool's **World Expansion too** sends the cars along with the cities.
+To hide them again, untick **World Expansion: Cars** in [Settings](#settings).
+
+#### Copying the cars by hand
+
+To copy the cars yourself instead, copy these from your PC install
 into the same `ux0:data/NFSU2/expansion/mw/` or `.../carbon/` folder,
 keeping the folders. Copy each car folder whole, but only the folders named
 here: the full `CARS` folders are much bigger (about 370 MB for Most Wanted
@@ -378,7 +400,8 @@ game starts. A small menu opens before the game loads:
 | **Ignore Visual Rating** | Off by default. On: in the career, DVD covers unlock without needing their star rating, so the Visual Rating no longer holds up a stage (`novisrating.txt`). The cover still pays by your rating. |
 | **Trophies** | Off by default. On: trophies are reported to the system (`trophies.txt`; needs the NoTrpDrm plugin). Off, progress is still saved in your profile and is reported when you turn them on. |
 | **Full detail** | Off by default: the lighter mix for a steady 30 FPS downtown (road reflection redrawn every second frame, fewer traffic cars, half the particle rate). On: the original rates (`fulldetail.txt`). |
-| **World Expansion: Rockport and Palmont** | On by itself once a city's files are on the memory card ([World Expansion](#world-expansion-rockport-and-palmont)): Free Run offers Rockport and Palmont. Off hides them again (`expansion/off.txt`). The right side shows which cities are on the memory card. |
+| **World Expansion: Maps** | On by itself once a city's files are on the memory card ([World Expansion](#world-expansion-rockport-and-palmont)): Free Run offers Rockport and Palmont. Off hides them again (`expansion/off.txt`). The right side shows which cities are on the memory card. |
+| **World Expansion: Cars** | On by itself once any Most Wanted or Carbon car is on the memory card ([Add-on cars](#add-on-cars-from-most-wanted-and-carbon)): the cars show up in every car list. Off hides them again (`expansion/cars_off.txt`). The right side shows which games' cars are there. |
 | **Reset caches** | Deletes `ux0:data/NFSU2/cache`: shaders, track starts, parts and shop lists. Your profiles and options are kept. The game makes them again when it needs them. |
 
 **Start Game** (or START) saves the settings and restarts the game.
