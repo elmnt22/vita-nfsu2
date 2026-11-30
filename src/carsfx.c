@@ -701,6 +701,8 @@ static float pos3d_pitch(const Pos3D *p, int idx)       /* 0x45e290 */
     return v > 0.8f ? (v > 1.2f ? 1.2f : v) : 0.8f;
 }
 
+#include "xmix.inc"   /* the add-on cars' own MW / Carbon mixmaps (the EA NFSMixMap runtime) */
+
 /* ---- ramps (0x459990 init, 0x46b100 step) ------------------------------- */
 
 typedef struct { float t, dur, from, to; int curve; float val; int done; } Ramp;
@@ -2366,6 +2368,7 @@ int carsfx_race_begin(int mixmap, int streetx, int drift, const int *rows, int n
     g_in_begin = 0;
     g_mixmap = mixmap >= 0 && mixmap < 4 ? mixmap : 0;
     g_streetx = streetx; g_drift = drift;
+    xm_race(g_mixmap == 2, drift);                      /* xmix: MAPOUTPUTDRG / mapoutputdrift */
     g_nai = nai < 0 ? 0 : nai > CARSFX_AI_MAX ? CARSFX_AI_MAX : nai;
     g_naitb = 0; g_fxtime = 0;
     int carslot[CARSFX_AI_MAX], pick[3];
@@ -2462,19 +2465,22 @@ static float player_ref(void) { return (float)carsfx_mb2lin(-300) / 32767.0f; }
 #define FXP(j) (&g_fxvoice[200 + CO_HITS * CO_SMP + CO_REC + (j)])
 static AiFx g_ptx;
 static Pos3D g_pt_p3;
+static int player_turbo_patch(AiFx *x, const CarSfxListener *L, const Pos3D *p3, float dt, float ref);
+static void player_turbo_stop(void);
 static void player_turbo(float dt, const CarSfxListener *L, float ref)
 {
     if (!L->coll || !L->pturbo || L->ptrec < 0) {
-        if (g_ptx.t_on) { fx_stop(FXP(0)); fx_stop(FXP(1)); memset(&g_ptx, 0, sizeof g_ptx); }
+        if (g_ptx.t_on) { fx_stop(FXP(0)); fx_stop(FXP(1)); player_turbo_stop(); memset(&g_ptx, 0, sizeof g_ptx); }
         return;
     }
     if (!g_ptx.t_on || g_ptx.t_rec != L->ptrec) {
-        fx_stop(FXP(0)); fx_stop(FXP(1));
+        fx_stop(FXP(0)); fx_stop(FXP(1)); player_turbo_stop();
         memset(&g_ptx, 0, sizeof g_ptx);
         memset(&g_pt_p3, 0, sizeof g_pt_p3);
         g_ptx.t_on = 1; g_ptx.t_rec = L->ptrec;
     }
     pos3d_update(&g_pt_p3, L->car, L, dt);
+    if (player_turbo_patch(&g_ptx, L, &g_pt_p3, dt, ref)) { fx_stop(FXP(0)); fx_stop(FXP(1)); return; }
     turbo_update(&g_ptx, FXP(0), FXP(1), AFX_PTURBO, L->pload, L->pthr, 0, L->prpm, 1, 0x40010020u, &g_pt_p3,
                  L->mode, dt, ref);
 }
@@ -2795,6 +2801,7 @@ static void part_snd_update(const CarSfxListener *L, float ref)
 enum { AE_CALL, AE_LOAD, AE_STORE, AE_SETB, AE_ADD, AE_MUL, AE_MIN, AE_MAX, AE_SUB };
 typedef struct { unsigned char k, op; short imm; int at; } AeIns;
 #define AE_MAXINS 640
+#define AE_EE_PROG_MAXINS 1024   /* H5: an AeProg holding an MW CAR_xx_ENG_MB_EE patch (789) */
 /* one patch instance; the interpreter runs the one g_aep points at (g_sp
    below = *g_aep): CAR_Sputter (fx voices 334/335), a CAR_SWTN instance
    (one player: 349 disengage / 350 engage; file is CAR_Sputter's, shared)
@@ -3393,7 +3400,7 @@ static void player_swtn(float dt, const CarSfxListener *L, float ref)
                 terrain; update byte +0x6c ---- */
 typedef struct {
     unsigned char *file; long flen;
-    AeIns ins[AE_MAXINS];
+    AeIns ins[AE_EE_PROG_MAXINS];
     int nins, tmpl, size, nply, ply[8], set, ok;
     char path[512];
 } AeProg;
@@ -3444,7 +3451,7 @@ static int ap_load(AeProg *p, const char *path, const char *cls, int set)
     }
     p->nply = md[0]; p->tmpl = tmpl; p->size = size;
     for (int i = 0; i < p->nply; i++) p->ply[i] = ae_i(md + 0x18 + 4 * i) - 0x18;
-    p->nins = ae_decode(d, p->flen, code, p->ins, AE_MAXINS);
+    p->nins = ae_decode(d, p->flen, code, p->ins, set >= AFX_AIEE && set <= AFX_AIEE_END ? AE_EE_PROG_MAXINS : AE_MAXINS);
     p->ok = p->nins > 0 && ae_ops_ok(p->ins, p->nins, size);
     printf("[aipatch] %s %s: %d instructions, %d players, state %#x%s\n", strrchr(path, '/') ? strrchr(path, '/') + 1 : path,
            cls, p->nins, p->nply, size, p->ok ? "" : " (not usable)");
@@ -3484,8 +3491,14 @@ static void ai_inst_run(AeCtx *c, float dt, float ref)
 }
 static void am(unsigned char *m, int i, int v, int lo, int hi) { ae_w(m + 4 * i, v < lo ? lo : v > hi ? hi : v); }
 
+/* H5: MW add-on AI cars' CARSFX_AEMSEngine: program per add-on bank, one instance per car (voices 607 + 8 k) */
+static AeProg g_ap_aiee[AUDIO_ADDON_AIBANKS];
+static AeCtx g_ai_ee[CARSFX_AI_MAX];
+static int g_ai_poff[CARSFX_AI_MAX], g_ai_pofs;
 static void ai_patch_stop(int k)
 {
+    ai_inst_kill(&g_ai_ee[k]);
+    { float o[3]; audio_mw_ai(k, NULL, 0, 0, 0, 0, 0, 0, o); }   /* its SFXCTL chain starts over */
     for (int j = 0; j < 4; j++) ai_inst_kill(&g_ai_inst[k][j]);
     ai_inst_kill(&g_ai_nos2[k]); g_ai_nos_cur[k] = 0;
 }
@@ -3496,6 +3509,13 @@ static void ai_patch_begin(void)
 {
     char path[640];
     player_skid_stop();                                 /* it may share an AI bank's program (freed below) */
+    for (int j = 0; j < AUDIO_ADDON_AIBANKS; j++) {
+        const char *nm = j < CARSFX_AI_MAX ? g_aiadd_bank[j] : NULL;
+        if (!nm || !addcar_mwhyb(nm) || !addcar_ee_path(nm, 0, path, sizeof path)) { ap_free(&g_ap_aiee[j]); continue; }
+        ap_load(&g_ap_aiee[j], path, "CAR", AFX_AIEE + j);
+    }
+    /* CARSFX_AEMSEngine's constructor: AI_ENGINE_PITCH_OFFSET = (+ 500) % 3000, m_iAIPitchOffset = it - 1500 */
+    for (int k = 0; k < g_nai && k < CARSFX_AI_MAX; k++) { g_ai_pofs = (g_ai_pofs + 500) % 3000; g_ai_poff[k] = g_ai_pofs - 1500; }
     for (int j = 0; j < CARSFX_AI_MAX; j++) {
         if (j >= g_naitb || !audio_turbo_path(g_aitb[j], g_aproot, path, sizeof path)) { ap_free(&g_ap_turbo[j]); continue; }
         ap_load(&g_ap_turbo[j], path, "FX_TURBO", AFX_TURBO + j);
@@ -3544,26 +3564,26 @@ static void ai_patch_begin(void)
 /* CARSFX_Turbo on AI car k through FX_TURBO: the boost model of
    turbo_update, the whine (PlaySpl, ProcessUpdate 0x45ece0) and the
    blow-off (PlayBlowoff 0x45ee70 -> 0x45ef6a) as patch instances */
-static void ai_turbo_patch(int k, AiSnd *a, AiFx *x, const CarSfxListener *L, float dt, float ref)
+/* the FX_TURBO patch on one car: instances w (whine, voices vb..) and b (blow-off, vb + 2..) of program p;
+   load / bc100 / rpm / sh its engine controller's, the volumes mixmap object `out` of class cls at p3 */
+static void turbo_patch_run(AeCtx *w, AeCtx *b, const AeProg *p, int vb, AiFx *x, float load, float bc100, float rpm, int sh,
+                            int cls, unsigned out, const Pos3D *p3, int mode, float dt, float ref)
 {
-    AeCtx *w = &g_ai_inst[k][AI_TW], *b = &g_ai_inst[k][AI_TB];
-    const AeProg *p = &g_ap_turbo[x->t_set];
-    const int *d = a->p3.d; const unsigned *az = a->p3.az;
-    float load = a->load, bc100 = a->out.bc100, rpm = a->erpm;
+    const int *d = p3->d; const unsigned *az = p3->az;
     /* +0x38 throttle: the engine controller's +0xb0 (GUESS: its 0..100
        throttle x 10.24; the module does not read it) */
     int thr = ftol(bc100 * 10.24f);
     x->t_in = load > 20.0f ? load * 0.01f : 0.0f;
     if (x->t_bov) {                                        /* 0x4726e0 */
         ramp_step(&x->t_ramp, dt);
-        if (bc100 > 20.0f && x->t_ramp.val == 1.0f && a->sh == 0) ramp_init(&x->t_ramp, 1, 0, 150, 0);
+        if (bc100 > 20.0f && x->t_ramp.val == 1.0f && sh == 0) ramp_init(&x->t_ramp, 1, 0, 150, 0);
         if (!ai_alive(b) || x->t_ramp.val == 0.0f) { x->t_bov = 0; ai_inst_kill(b); }
     }
     if (!ai_alive(w)) {
-        unsigned char *m = ai_inst_start(w, p, AI_PV(k));
+        unsigned char *m = ai_inst_start(w, p, vb);
         if (m) {
             am(m, 0, 0, 0, 5); am(m, 1, 0, 0, 0x7fff); am(m, 2, ftol(x->t_frac * 1024.0f), 0, 0x2000);
-            am(m, 3, (int)mix_objaz(2, 0x40020020u, 0, L->mode, az), 0, 0xffff);
+            am(m, 3, (int)mix_objaz(cls, out, 0, mode, az), 0, 0xffff);
             am(m, 4, thr, 0, 0x400); am(m, 5, ftol(rpm), 0, 10000);
             m[0x18] = 1;
         }
@@ -3576,7 +3596,7 @@ static void ai_turbo_patch(int k, AiSnd *a, AiFx *x, const CarSfxListener *L, fl
                 TurboRec tr = turbo_rec(x->t_rec);
                 x->t_var = x->t_frac > tr.bthr ? (int)rng_int(2) + 2 : 1;
                 x->t_bvol = ftol((float)tr.v[x->t_var == 1 ? 1 : 2] * x->t_frac);
-                unsigned char *m = ai_inst_start(b, p, AI_PV(k) + 2);
+                unsigned char *m = ai_inst_start(b, p, vb + 2);
                 if (m) {
                     am(m, 0, x->t_var, 0, 5); am(m, 1, 0, 0, 0x7fff); am(m, 2, ftol(x->t_frac * 1024.0f), 0, 0x2000);
                     am(m, 3, 0, 0, 0xffff); am(m, 4, thr, 0, 0x400); am(m, 5, ftol(rpm), 0, 10000);
@@ -3592,20 +3612,50 @@ static void ai_turbo_patch(int k, AiSnd *a, AiFx *x, const CarSfxListener *L, fl
     if (ai_alive(w)) {                                     /* 0x45ece0 */
         unsigned char *m = AI_M(w);
         int wv = turbo_rec(x->t_rec).own ? x->t_spl : x->t_whine;   /* H5: MW / Carbon PlaySpl's volume */
-        am(m, 1, wv * mix_objvol(2, 0x40020020u, 0, L->mode, d, az) >> 15, 0, 0x7fff);
+        am(m, 1, wv * mix_objvol(cls, out, 0, mode, d, az) >> 15, 0, 0x7fff);
         am(m, 2, ftol(x->t_frac * 1024.0f), 0, 0x2000);
-        am(m, 3, (int)mix_objaz(2, 0x40020020u, 0, L->mode, az), 0, 0xffff);
+        am(m, 3, (int)mix_objaz(cls, out, 0, mode, az), 0, 0xffff);
         am(m, 4, thr, 0, 0x400); am(m, 5, ftol(rpm), 0, 10000);
         m[0x18] = 1;
     }
     if (x->t_bov && ai_alive(b)) {                         /* its volume only; the azimuth result is dropped */
         unsigned char *m = AI_M(b);
-        am(m, 1, ftol((float)(x->t_bvol * mix_objvol(2, 0x40020020u, x->t_var == 1 ? 1 : 2, L->mode, d, az) >> 15) * x->t_ramp.val),
+        am(m, 1, ftol((float)(x->t_bvol * mix_objvol(cls, out, x->t_var == 1 ? 1 : 2, mode, d, az) >> 15) * x->t_ramp.val),
            0, 0x7fff);
         m[0x18] = 1;
     }
     ai_inst_run(w, dt, ref);
     ai_inst_run(b, dt, ref);
+}
+static void ai_turbo_patch(int k, AiSnd *a, AiFx *x, const CarSfxListener *L, float dt, float ref)
+{
+    turbo_patch_run(&g_ai_inst[k][AI_TW], &g_ai_inst[k][AI_TB], &g_ap_turbo[x->t_set], AI_PV(k), x, a->load, a->out.bc100, a->erpm,
+                    a->sh, 2, 0x40020020u, &a->p3, L->mode, dt, ref);
+}
+
+/* H5: the player's add-on turbo (MW / Carbon CARSFX_Turbo -> its bank's FX_TURBO patch, as on the AI cars:
+   PlaySpl's volume Vol_Spool x duck on member 1, PSI = SpoolPercent x 1024 on member 2, the rpm on 5);
+   map class 1 object 0x40010020, voices 603..606 */
+static AeProg g_ap_pturbo;
+static AeCtx g_pt_inst[2];
+static void player_turbo_stop(void) { ai_inst_kill(&g_pt_inst[0]); ai_inst_kill(&g_pt_inst[1]); }
+static int player_turbo_patch(AiFx *x, const CarSfxListener *L, const Pos3D *p3, float dt, float ref)
+{
+    char path[640];
+    if (!audio_pturbo_patch() || !turbo_rec(x->t_rec).own || !audio_turbo_path(x->t_rec, g_aproot, path, sizeof path)) {
+        player_turbo_stop(); return 0;
+    }
+    if (!g_ap_pturbo.ok || g_ap_pturbo.set != AFX_PTURBOB || strcmp(g_ap_pturbo.path, path)) {
+        player_turbo_stop();
+        if (!ap_load(&g_ap_pturbo, path, "FX_TURBO", AFX_PTURBOB)) return 0;
+    }
+    turbo_patch_run(&g_pt_inst[0], &g_pt_inst[1], &g_ap_pturbo, 603, x, L->pload, L->pthr, L->prpm, 0, 1, 0x40010020u, p3, L->mode, dt, ref);
+#ifdef OPENUG2_SIM_PRE_H
+    static float lgt;
+    if ((lgt += dt) >= 0.5f) { lgt = 0.0f; printf("[pturbo] load %.0f rpm %.0f psi %d spl %d bov %d\n", L->pload, L->prpm,
+                                              ftol(x->t_frac * 1024.0f), x->t_spl, x->t_bov); }
+#endif
+    return 1;
 }
 
 /* CARSFX_Nitrous on AI car k: Play (0x472af0 -> 0x472bab) on the burn's
@@ -4520,14 +4570,17 @@ static void ee_free(int L)
    PITCH_OFFSET = 0 and AZIMUTH / ROTATION at the chase view). The member block is CARStruct
    (ENGINES_AEMS2.h) from b[1]: the same leading fields as Carbon's CAR. */
 static int g_ee_mw;
+static char g_ee_car[64];   /* the player's add-on car (xmix: its mixmap state 2), "" = a UG2 car */
 void carsfx_player_ee(const char *carname)
 {
     for (int L = 0; L < 2; L++) ee_free(L);
+    snprintf(g_ee_car, sizeof g_ee_car, "%s", carname && xm_attr(carname) ? carname : "");
+    g_xpl_game = -1;
     const AcHyb *h = carname ? addcar_hyb(carname) : NULL;
     const AcMwHyb *mh = carname && !h ? addcar_mwhyb(carname) : NULL;
     g_ee_mw = mh != NULL;
     if (!h && !mh) return;
-    for (int L = 0; L < (mh ? 1 : 2); L++) {
+    for (int L = 0; L < (mh ? 1 + audio_mw_tranny(carname) : 2); L++) {   /* MW: ctx 1 = CAR_TRANNY */
         char path[512];
         if (!addcar_ee_path(carname, L, path, sizeof path)) continue;
         g_aep = &g_ee_ctx[L];
@@ -4562,9 +4615,13 @@ void carsfx_player_ee(const char *carname)
         /* the creation-time member data (both collections' fields) */
         int *b = g_ee_blk[L];
         memset(g_ee_blk[L], 0, sizeof g_ee_blk[L]);
-        if (mh) {
+        if (mh && L == 1) {   /* Csis::CAR_TRANNY(CarID, 0, 0, 0, 0, 25000, 0, 0x7fff, 0) */
+            b[1] = (int)mh->v.carid; b[6] = 25000; b[8] = 0x7fff;
+        } else if (mh) {
             b[1] = (int)mh->v.carid;
             b[13] = 1;                                  /* sPU_or_EE */
+        }
+        if (mh) {
             g_sp.dead = !g_sp.ok; g_sp.tick = 0.02f;
             printf("[ee] %s: %d instructions, %d players, %d sounds%s\n", path, g_sp.nins, g_sp.nply, ns, g_sp.ok ? "" : " (not usable)");
             g_aep = &g_sp_ctx;
@@ -4587,7 +4644,8 @@ static void player_ee(float dt, const CarSfxListener *L, float ref)
     for (int k = 0; k < 2; k++) {
         g_aep = &g_ee_ctx[k];
         int rpm, thr, vol, o70;
-        if (!g_sp.ok || g_sp.dead || !audio_hyb_ee(k, &rpm, &thr, &vol, &o70)) { g_aep = &g_sp_ctx; continue; }
+        int tr = g_ee_mw && k == 1;   /* MW CAR_TRANNY: no engine inputs */
+        if (!g_sp.ok || g_sp.dead || (!tr && !audio_hyb_ee(k, &rpm, &thr, &vol, &o70))) { g_aep = &g_sp_ctx; continue; }
         if (!L->pwheels) {   /* no car on the road (front end, loading): the players pause there, as CAR_Sputter's */
             for (int p = 0; p < g_sp.nply; p++) if (SPV(p)->on) fx_stop(SPV(p));
             if (!g_sp.flag) memcpy(g_sp.mem, g_sp.file + g_sp.row, (size_t)g_sp.msize);   /* a fresh instance on the way back */
@@ -4598,14 +4656,47 @@ static void player_ee(float dt, const CarSfxListener *L, float ref)
             g_sp.flag = 0; g_sp.tick = 0.02f;
         }
         int *b = g_ee_blk[k];
+        if (tr) {   /* MW CARSFX_Engine (decomp CARSFX_Engine.cpp:382-400): TRANNY_SCALER 15 x the forward speed
+                       (m/s); VOL / AZIMUTH / PITCH / LoPass from the DMix at the chase view's neutral values */
+            int mg = (int)(L->car_fspeed * 15.0f);
+            b[2] = mg < 0 ? 0 : mg > 10000 ? 10000 : mg;
+            /* xmix: the MW map's Engine object (state 2 OBJ 2), relative to its static level (SOUND_1TO1.md);
+               no map: the chase view's neutral values */
+            const XmInst *x = g_xpl.s ? &g_xpl : NULL;
+            int tv = x ? (int)(32767.0f * xm_rel(x, 2, 3)) : 0x7fff;
+            b[3] = tv < 0 ? 0 : tv > 0x7fff ? 0x7fff : tv;   /* VOL = DMix(3) */
+            b[4] = x ? xm_az(x, 2, 0) : 0;              /* AZIMUTH = DMix(0) */
+            b[5] = x ? xm_pitch(x, 2, 4) : 4096;        /* PITCH_OFFSET = DMix(4), raw */
+            b[6] = x ? xm_vol(x, 2, 5) : 24000;         /* LoPass = DMix(5) */
+            b[7] = g_xtun.init ? g_xtun.aw : 0;         /* SFXCTL_Tunnel m_AEMSWetVol / DryVol */
+            b[8] = g_xtun.init ? g_xtun.ad : 0x7fff;
+            b[9] = audio_mw_shifting();                 /* Single_Shot: the shift controller is active */
+            unsigned char *m = g_sp.mem + 0x18 + 0x24;
+            for (int i = 1; i <= 9; i++) ae_w(m + 4 * i, b[i]);   /* CAR_TRANNYStruct: 0x24 bytes */
+            ae_tick(dt, ref);
+#ifdef OPENUG2_SIM_PRE_H
+            static float lgt;
+            if ((lgt += dt) >= 1.0f) { lgt = 0.0f; printf("[ee] tranny: magnitude %d single %d\n", b[2], b[9]); }
+#endif
+            g_aep = &g_sp_ctx;
+            continue;
+        }
         rpm = rpm < 0 ? 0 : rpm > 10000 ? 10000 : rpm;
         thr = thr < 0 ? 0 : thr > 0x400 ? 0x400 : thr;
+        const XmInst *x = g_xpl.s ? &g_xpl : NULL;   /* xmix: its own map (state 2 OBJ 2), else neutral */
         if (g_ee_mw) {   /* H5: MW CARSFX_GinsuEngine::SetEngineParams (Csis::CAR setters clamp) */
-            int tv = (vol * 0x7fff >> 15) * 0x7fff >> 15;
+            int dv = x ? (int)(32767.0f * xm_rel(x, 2, 1)) : 0x7fff;
+            dv = dv < 0 ? 0 : dv > 0x7fff ? 0x7fff : dv;
+            int tv = (vol * dv >> 15) * 0x7fff >> 15;
             int v = tv - 0x7fff;
             v = v < -0x7fff ? -0x7fff : v > 0 ? 0 : v;
             b[2] = rpm; b[4] = thr; b[5] = v; b[6] = v;
-            b[16] = 0; b[17] = 0; b[18] = 0; b[26] = 0;
+            /* AZIMUTH DMix 0 (behind), PITCH_OFFSET PitchMult x 16383 - 0x3fff = 0 at 4096, ROTATION
+               m_Rotation (MIN_EXHVIEW_ROTATION 150), MAX_RPM m_EngVolRedLine x DMix >> 15 (clamp 0..0x7fff) */
+            int mx = o70 * dv >> 15;
+            int po = x ? (int)(xm_pmul((int)(short)x->out[2][4]) * 16383.0f) - 0x3fff : 0;
+            b[16] = x ? xm_az(x, 2, 0) : 0; b[17] = po < -0x3fff ? -0x3fff : po > 0x3fff ? 0x3fff : po;
+            b[18] = 150; b[26] = mx < 0 ? 0 : mx > 0x7fff ? 0x7fff : mx;
             unsigned char *m = g_sp.mem + 0x18 + 0x24;
             for (int i = 1; i <= 26; i++) ae_w(m + 4 * i, b[i]);   /* CARStruct: 0x68 bytes */
             ae_tick(dt, ref);
@@ -4616,21 +4707,32 @@ static void player_ee(float dt, const CarSfxListener *L, float ref)
             g_aep = &g_sp_ctx;
             continue;
         }
-        vol = (((vol * 0x7fff >> 15) * 0x7fff >> 15) * 0x7fff >> 15) - 0x7fff;
+        /* xmix: Carbon CARSFX_DualGinsuEng 0x548090 on its map's Ginsu ENGINE / EXHAUST (state 2 OBJ 2):
+           CAR_ENG VOL slot 2, CAR slot 5 (relative to the static level), azimuth slots 0 / 1 outside the
+           bumper / hood views, pitch slot 7, low pass slots 8 / 9, the tunnel's wet / dry */
+        int dv = x ? (int)(32767.0f * xm_rel(x, 2, k ? 5 : 2)) : 0x7fff;
+        dv = dv < 0 ? 0 : dv > 0x7fff ? 0x7fff : dv;
+        int inview = xm_pov(L->mode) <= 1;
+        vol = (((vol * dv >> 15) * 0x7fff >> 15) * 0x7fff >> 15) - 0x7fff;
         vol = vol < -0x7fff ? -0x7fff : vol > 0 ? 0 : vol;
         b[2] = rpm;
-        b[0x68 / 4] = (o70 * 0x7fff >> 15) * 0x7fff >> 15;
-        b[0x44 / 4] = 0;                                /* the DMix pitch offset at 1.0 */
+        b[0x68 / 4] = (o70 * dv >> 15) * 0x7fff >> 15;
+        {   int po = x ? -0x3fff + (int)(xm_pmul((int)(short)x->out[2][7]) * 16383.0f) : 0;
+            b[0x44 / 4] = po < -0x3fff ? -0x3fff : po > 0x3fff ? 0x3fff : po; }   /* the DMix pitch offset */
+        int tw = g_xtun.init ? g_xtun.aw * dv >> 15 : 0, td = g_xtun.init ? g_xtun.ad - 0x7fff : 0;
+        tw = tw < 0 ? 0 : tw > 0x7fff ? 0x7fff : tw; td = td < -0x7fff ? -0x7fff : td > 0 ? 0 : td;
         b[0x5c / 4] = 0; b[100 / 4] = 0;
         if (k == 0) {   /* CAR_ENG (0x548090's param_1[10] block) */
             b[3] = thr; b[5] = vol;
             b[0x48 / 4] = 150;                          /* SFXCTL_Engine +300 (0x507e9a; no other writer) */
-            b[0x40 / 4] = 0; b[0x38 / 4] = 0; b[0x3c / 4] = 0;   /* not view 3/4; no tunnel */
-            b[0x58 / 4] = 24000;                        /* min(DMix lowpass, SFXCTL_Engine +0x134) */
+            b[0x40 / 4] = x && !inview ? xm_az(x, 2, 0) : 0;
+            b[0x38 / 4] = td; b[0x3c / 4] = tw;         /* SFXCTL_Tunnel dry - 0x7fff / wet x DMix */
+            {   int lp = x ? xm_vol(x, 2, 8) : 24000; b[0x58 / 4] = lp > 24000 ? 24000 : lp; }   /* min(DMix lowpass, SFXCTL_Engine +0x134) */
         } else {        /* CAR (param_1[9]) */
             b[4] = thr; b[6] = vol;
-            b[0x74 / 4] = 0x7fff; b[0x6c / 4] = 0; b[0x70 / 4] = 0;
-            b[0x78 / 4] = 24000;
+            b[0x74 / 4] = x && !inview ? xm_az(x, 2, 1) : 0x7fff;
+            b[0x6c / 4] = td; b[0x70 / 4] = tw;         /* as CAR_ENG's +0x38 / +0x3c (the order is a guess) */
+            {   int lp = x ? xm_vol(x, 2, 9) : 24000; b[0x78 / 4] = lp > 24000 ? 24000 : lp; }
         }
         for (int i = 0x7c / 4; i <= 0xc4 / 4; i++) b[i] = b[i] < 0 ? 0 : b[i] > 10000 ? 10000 : b[i];
         unsigned char *m = g_sp.mem + 0x18 + 0x24;
@@ -4642,6 +4744,55 @@ static void player_ee(float dt, const CarSfxListener *L, float ref)
 #endif
         g_aep = &g_sp_ctx;
     }
+}
+
+/* H5: an MW add-on AI car's engine: CARSFX_AEMSEngine::SetEngineParams (decomp CARSFX_Engine.cpp:142; MW PC 0x4E8880
+   loads BankName_mainRAM = CAR_<CarID>_ENG_MB_EE with SPU_or_EE 1): RPM = (EngRPM - 1000) x (MaxRPM - MinRPM) / 9000
+   + MinRPM; PITCH_OFFSET = (m_iAIPitchOffset + 16000) x DMix pitch / 4096 - 16000; VOL_ENG = VOL_EXH =
+   ((m_iEngineVol x DMix(1) >> 15) x 0x7fff >> 15) - 0x7fff; TORQUE = EngTorque x 10.24; ROTATION m_Rotation
+   (MIN_EXHVIEW_ROTATION 150); AZIMUTH DMix(0). Member indices as the player's (carsfx_player_ee: b[i + 1]).
+   The engine controller's rpm / torque / volume are the AI car's (a->erpm / load / vol), the DMix the
+   port's mixmap object 0x40020000 (the UG2 AI engine's). 0: not an MW add-on bank (the voice path plays). */
+static int ai_ee_update(int k, AiSnd *a, const CarSfxCar *c, const CarSfxListener *L, int objvol, float dt, float ref)
+{
+    int j = a->bank - 3;
+    const AcMwHyb *mh = j >= 0 && j < AUDIO_ADDON_AIBANKS && j < CARSFX_AI_MAX && g_aiadd_bank[j] ? addcar_mwhyb(g_aiadd_bank[j]) : NULL;
+    AeCtx *w = &g_ai_ee[k];
+    if (!mh || !g_ap_aiee[j].ok || !audio_aiee_ok(j)) { ai_inst_kill(w); return 0; }
+    if (!ai_alive(w) || w->set != AFX_AIEE + j) {
+        unsigned char *m = ai_inst_start(w, &g_ap_aiee[j], 607 + 8 * k);
+        if (!m) return 0;
+        ae_w(m, (int)mh->v.carid);                      /* Csis::CAR(CarID, 0 x 11, SPU_or_EE, 0 ...) */
+        ae_w(m + 4 * 12, 1);
+    }
+    unsigned char *m = AI_M(w);
+    /* the engine controller: the car's own MW SFXCTL chain on its msim rpm / throttle (audio_mw_ai), else the port's AI model */
+    float o[3], erpm = a->erpm, etrq = a->load; int ev = a->vol;
+    if (c->msim && audio_mw_ai(k, g_aiadd_bank[j], c->mpct, c->mthr, c->gear, c->gears + 1, c->speed * 2.237f, dt, o)) {
+        erpm = o[0]; etrq = o[1]; ev = (int)o[2];
+    }
+    float sr = (erpm - 1000.0f) * ((mh->v.maxr - mh->v.minr) / 9000.0f) + mh->v.minr;
+    /* xmix: its own MW map's AI engine object (state 3 OBJ 0): volume slot 1, azimuth slot 0, pitch slot 4 */
+    const XmInst *xa = g_xai[k].s && g_xai_game[k] == 0 ? &g_xai[k] : NULL;
+    if (xa) objvol = xm_vol(xa, 0, 1);
+    int tv = (ev * objvol >> 15) * 0x7fff >> 15;
+    int pof = ftol((float)(g_ai_poff[k] + 16000) * (xa ? (float)xm_pitch(xa, 0, 4) / 4096.0f : pos3d_pitch(&a->p3, 2)) - 16000.0f);
+    am(m, 1, ftol(sr), 0, 10000);                       /* RPM */
+    am(m, 3, ftol(etrq * 10.24f), 0, 0x400);            /* TORQUE */
+    am(m, 4, tv - 0x7fff, -0x7fff, 0); am(m, 5, tv - 0x7fff, -0x7fff, 0);   /* VOL_ENG / VOL_EXH */
+    am(m, 15, xa ? xm_az(xa, 0, 0) : (int)mix_objaz(2, 0x40020000u, 0, L->mode, a->p3.az), 0, 0xffff);   /* AZIMUTH */
+    am(m, 16, pof, -0x3fff, 0x3fff);                    /* PITCH_OFFSET */
+    am(m, 17, 150, 0, 0x7fff);                          /* ROTATION */
+    ai_inst_run(w, dt, ref);
+#ifdef OPENUG2_SIM_PRE_H
+    static float lg[CARSFX_AI_MAX];
+    if ((lg[k] += dt) >= 1.0f) {
+        lg[k] = 0.0f;
+        printf("[aiee] %d %s: msim %d pct %.3f erpm %.0f rpm %d trq %d vol %d pitch %d obj %d\n", k, g_aiadd_bank[j], c->msim,
+               c->mpct, erpm, ftol(sr), ftol(etrq * 10.24f), tv - 0x7fff, pof, objvol);
+    }
+#endif
+    return 1;
 }
 
 void carsfx_update(float dt, const CarSfxListener *L, const CarSfxCar *ai, int nai,
@@ -4698,7 +4849,28 @@ void carsfx_update(float dt, const CarSfxListener *L, const CarSfxCar *ai, int n
            clamped 0..0x10000 (0x461270; the object's vtable starts at
            0x78aee0, so 0x461490 at 0x78af3c is vt+0x5c, not the azimuth) */
         v->pan = az_pan(mix_objaz(2, 0x40020000u, 0, L->mode, a->p3.az));
-        v->on = 1;
+        {   /* xmix: an add-on opponent's own map (state 3); a Carbon one's 4-voice Ginsu inputs */
+            const char *car = a->bank >= 3 && a->bank - 3 < CARSFX_AI_MAX ? g_aiadd_bank[a->bank - 3] : NULL;   /* its own bank's car */
+            float prpm = a->erpm, o3[3]; int acc = a->load > 30.0f, ns = 0;
+            int cb = car && xm_game_of(car) == 1 && audio_cbai_gin(a->bank);
+            if (cb && c->msim && audio_mw_ai(k, car, c->mpct, c->mthr, c->gear, c->gears + 1, c->speed * 2.237f, dt, o3))
+                audio_mw_ai_state(k, &prpm, &acc, &ns);
+            const XmInst *xa = car ? xm_ai(k, car, c, prpm, acc, L, dt) : NULL;
+            if (cb) {
+                v->rs = c->msim ? 1000.0f + 9000.0f * (c->mpct < 0 ? 0 : c->mpct > 1 ? 1 : c->mpct) : a->erpm;
+                v->thr = c->msim ? c->mthr : a->load; v->ns = ns;
+                if (xa) {   /* OBJ 2: Dual Gin Eng / AI Dual Gin EXH */
+                    v->xg[0] = (float)xm_vol(xa, 2, 2) / 32767.0f / ref; v->xg[1] = (float)xm_vol(xa, 2, 5) / 32767.0f / ref;
+                    v->xpan[0] = az_pan((unsigned)xm_az(xa, 2, 0)); v->xpan[1] = az_pan((unsigned)xm_az(xa, 2, 1));
+                    v->xlpf[0] = (float)xm_vol(xa, 2, 8); v->xlpf[1] = (float)xm_vol(xa, 2, 9);
+                    v->xpm = xm_pmul((int)(short)xa->out[2][7]);
+                } else {    /* no map: the UG2 AI engine object's level, pan, filter, pitch */
+                    v->xg[0] = v->xg[1] = (float)objvol / 32767.0f / ref;
+                    v->xpan[0] = v->xpan[1] = v->pan; v->xlpf[0] = v->xlpf[1] = v->cutoff; v->xpm = v->pitch;
+                }
+            }
+        }
+        v->on = !ai_ee_update(k, a, c, L, objvol, dt, ref);   /* H5: an MW add-on car plays its EE patch instead */
         AiFx *x = &g_aifx[k];
         if (!x->init) { x->init = 1; x->t_on = c->turbo && x->t_set >= 0; }
 #ifdef OPENUG2_SIM_PRE_H
@@ -4752,6 +4924,16 @@ void carsfx_update(float dt, const CarSfxListener *L, const CarSfxCar *ai, int n
     part_snd_update(L, ref);                            /* EAXCommon::Update 0x4815b0 */
     player_skid(dt, L, ref);                            /* CARSFX_Skids on the player's car */
     player_sputter(dt, L, ref);
+    {   float dx = L->cam[0] - L->car[0], dy = L->cam[1] - L->car[1];   /* the MW sound chain's distance filter */
+        g_engine.mw_dist = sqrtf(dx * dx + dy * dy); }
+    xm_player(g_ee_car[0] ? g_ee_car : NULL, L, dt);   /* xmix: the player's add-on car's own map (state 2) */
+    if (g_xpl.s) {   /* its Ginsu voices: MW Engine slot 2 / pitch 4 / low pass 5; Carbon slots 2, 5 / 7 / 8, 9 */
+        const XmInst *x = &g_xpl;
+        int cb = g_xpl_game == 1;
+        float gn[2] = { xm_rel(x, 2, 2), cb ? xm_rel(x, 2, 5) : 1.0f };
+        float lp[2] = { (float)xm_vol(x, 2, cb ? 8 : 5), cb ? (float)xm_vol(x, 2, 9) : 25000.0f };
+        audio_addon_dmix(gn, lp, xm_pmul((int)(short)x->out[2][cb ? 7 : 4]));
+    } else audio_addon_dmix(NULL, NULL, 1.0f);
     player_ee(dt, L, ref);
     player_swtn(dt, L, ref);
     player_weather(dt, L, ref);   /* CARSFX_Rain, CARSFX_WindWeather */

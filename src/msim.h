@@ -53,6 +53,10 @@ typedef struct {
     int n_yaw_control; float yaw_control[4];
     float grip_scale[2], dynamic_grip[2], aspect_ratio[2], rim_size[2], static_grip[2], section_width[2];
     float steering, yaw_speed;
+    /* Carbon tires only (game == 1; 0 for MW): DRIFT_YAW_CONTROL (c51eb1a1) and the drift ramp rate
+     * (layout +0x7c, hash 7db55397), both read by SuspensionRacer::DoDrifting (NFSC 6f8fa0) */
+    int n_drift_yaw_control; float drift_yaw_control[12];
+    float drift_ramp_rate;
 } MsimTireSpec;
 
 typedef struct { float brake_lock[2], brakes[2], ebrake; } MsimBrakeSpec;
@@ -120,6 +124,10 @@ void msim_specs_build(const MsimCarDef *def, const int *levels, MsimSpecs *out);
 typedef struct { unsigned key; float rolling_resistance, drive_grip, lateral_grip, stick; } MsimSurface;
 typedef struct { const char *name; unsigned key; float rolling_resistance, drive_grip, lateral_grip, stick; } MsimSurfaceDef;
 const MsimSurfaceDef *msim_find_surface(const char *name);
+/* game 0 = MW table, 1 = Carbon table (falls back to the MW table when the name is not in Carbon's).
+ * Every surface name in both tables has identical values, so msim_find_surface is already exact for
+ * Carbon cars on the shared names (asphalt, grass, dirt, gravel, cobble, concrete, ...). */
+const MsimSurfaceDef *msim_find_surface_game(const char *name, int game);
 extern const MsimSurfaceDef msim_mw_surfaces[];
 extern const int msim_mw_num_surfaces;
 /* Carbon GLOBAL simsurface records (same fields); msim_find_surface searches the MW table only */
@@ -212,6 +220,9 @@ typedef struct MsimCar {
     MsimGroundFn ground; void *ground_user;
     /* outputs */
     int gear_changes; int last_shift_dir;
+    /* Carbon SuspensionRacer (game == 1) DoDrifting state: +0x1a4 speed at drift entry, +0x1a8 entered
+     * flag, +0x1b4 drift ramp (constructor-zeroed only, like the retail object) */
+    float drift_entry_speed; int drift_entered; float drift_ramp;
 } MsimCar;
 
 /* ------------------------------------------------------------ API */

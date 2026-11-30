@@ -323,9 +323,14 @@ typedef struct {
     float roll[3], squat[3], dive[3];   /* BodyRoll / Squat / Dive: DegPerG, MaxGs, DegPerSec */
     float extra_pitch, wheel_hop_scale, max_tire_steer, steer_speed, shift_angle, shift_speed;
     float engine_rev, engine_rev_angle, engine_rev_speed, vib_freq, vib_max, vib_min;
-    float wheel_well;                   /* m above the model origin, 0 = none */
+    float wheel_well;
+    float road_noise;   /* ecar RoadNoise (UpdateRoadNoise amplitude scale) */
+    int   carbon;       /* Carbon's renderer: the whole car drawn 0.03 m lower (NFSC BuildRenderMatrix 0x7af0f0) */                   /* m above the model origin, 0 = none */
 } N2MsRender;
 void n2sim_msim_render(N2Sim *s, const N2MsRender *r);
+/* Carbon UpdateBodyAnimation (0x7c0c80): roll / pitch DegPerG and DegPerSec x scale (0.5 for the
+   player's car in a drift race, else 1) */
+void n2sim_msim_body_scale(N2Sim *s, float scale);
 void n2sim_state(const N2Sim *s, N2State *out);
 
 /* Collision hooks: move the car origin / replace the linear velocity after a
@@ -375,6 +380,9 @@ void    n2prop_substep(N2Prop *p, float h);
 /* Smokeable::ComputeAuxiliaries 0x5a8e70 by damping state: 0 free (gravity
    9.8), 1 momenta x 0.95, 2 frozen (momenta and gravity 0) */
 void    n2prop_damp(N2Prop *p, int state);
+
+/* sound: an MW / Carbon sim car's IDLE and RED_LINE (the sound's rpm pct); 0 = UG2 car */
+int     n2sim_snd_range(const N2Sim *s, float *idle, float *red);
 
 #ifdef __cplusplus
 }

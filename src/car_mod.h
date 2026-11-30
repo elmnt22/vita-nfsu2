@@ -317,8 +317,59 @@ static int n2_mod_brakes(const char *root,const char *model,const uint32_t *keys
  * feed only the damage breakables, no model. The parsed plate is kept. */
 #define N2_PLATE_TEX 0x029a22f7u
 static N2Scene n2_plate_lib;static int n2_plate_tried;
+/* A Carbon add-on car wears Carbon's own plate: expansion/carbon/CARS/PLATES LICENSE_PLATE_STYLE01
+ * (converted like the cars, carconv) with its texture LICENSEPLATE (0x4c95c6f8, Carbon GLOBAL/InGameA.bun,
+ * copied into the Carbon shared-materials pack) -- at the same REAR_LICENSE_PLATE markers.
+ * An MW add-on car likewise wears MW's own: CarRenderInfo::Render (MW CarRender.cpp, the
+ * EmitterPositionList[27] loop) draws the LICENSE_PLATE part's model, MW CARS/PLATES
+ * LICENSE_PLATE_STYLE01, at every LICENSE_PLATE_REAR / REAR_LICENSE_PLATE marker through
+ * eRotateY(0x4000) * marker, the same placement; its LICENSEPLATE is MW GLOBALB's. The
+ * LICENSEPLATE slice some MW bodies carry is drawn as well, as in MW. */
+#include "addcar.h"
+#include "carconv.h"
+#define N2_PLATE_TEX_CARBON 0x4c95c6f8u
+static N2Scene n2_plate_lib_x[3];static int n2_plate_tried_x[3];   /* [CC_GAME_MW], [CC_GAME_CARBON] */
+static int n2_plate_addon_game(const unsigned char *data,long len,const N2Scene *car) {
+    int best=-1;size_t bl=0;
+    for(int i=0;i<car->count && best<0;i++) {
+        long off=car->meshes[i].car_source;char name[64]="";
+        if(off<8 || off>len)continue;
+        n2_car_mesh_name(data,off,off+n2_u32(data+off-4),name);
+        if(!name[0])continue;
+        for(int k=0;k<addcar_count();k++) {
+            const char *an=addcar_name(k);size_t l=an?strlen(an):0;
+            if(l>bl && !strncmp(name,an,l) && name[l]=='_'){best=k;bl=l;}
+        }
+    }
+    return best<0?0:addcar_game(best);
+}
+static void n2_plate_lib_load(N2Scene *lib,const unsigned char *d,long bytes,uint32_t tex) {
+    const uint32_t keys[1]={tex};
+    N2CarConfig cfg={.hood_style=1};
+    n2_walk_car(d,0,bytes,lib,keys,1,&cfg,0);
+    int kept=0;
+    for(int i=0;i<lib->count;i++) {
+        N2Mesh *m=lib->meshes+i;char name[64];long off=m->car_source;
+        name[0]=0;if(off>=8 && off<=bytes)n2_car_mesh_name(d,off,off+n2_u32(d+off-4),name);
+        if(!strstr(name,"LICENSE_PLATE")){n2_mesh_geometry_release(m);continue;}
+        lib->meshes[kept++]=*m;
+    }
+    lib->count=kept;n2_car_dedupe_lod(lib);
+}
 static int n2_mod_plate(const char *root,const unsigned char *data,long len,N2Scene *car) {
     if(!root || !data)return 0;
+    int xg=n2_plate_addon_game(data,len,car);
+    if(xg!=CC_GAME_MW && xg!=CC_GAME_CARBON)xg=0;
+    if(xg && !n2_plate_tried_x[xg]) {
+        n2_plate_tried_x[xg]=1;
+        char path[1024];long bytes=0;
+        snprintf(path,sizeof path,"%s/expansion/%s/CARS/PLATES/GEOMETRY.BIN",root,xg==CC_GAME_MW?"mw":"carbon");
+        unsigned char *d=n2_read_file(path,&bytes),*o=NULL;size_t on=0;CcStats st;
+        if(d && !cc_geometry(d,(size_t)bytes,xg,"LICENSE_PLATE","LICENSE_PLATE",&o,&on,&st))
+            n2_plate_lib_load(&n2_plate_lib_x[xg],o,(long)on,N2_PLATE_TEX_CARBON);
+        free(d);free(o);
+        printf("car: %s license plate model %d meshes\n",xg==CC_GAME_MW?"MW":"Carbon",n2_plate_lib_x[xg].count);
+    }
     if(!n2_plate_tried) {
         n2_plate_tried=1;
         char path[1024];long bytes=0;
@@ -340,7 +391,8 @@ static int n2_mod_plate(const char *root,const unsigned char *data,long len,N2Sc
         }
         printf("car: license plate model %d meshes\n",n2_plate_lib.count);
     }
-    if(!n2_plate_lib.count)return 0;
+    const N2Scene *lib=xg && n2_plate_lib_x[xg].count?&n2_plate_lib_x[xg]:&n2_plate_lib;
+    if(!lib->count)return 0;
     /* the markers of every fitted model, distinct placements once */
     float mk[8][16];int nmk=0;
     for(int i=0;i<car->count;i++) {
@@ -370,12 +422,12 @@ static int n2_mod_plate(const char *root,const unsigned char *data,long len,N2Sc
         }
     }
     if(!nmk)return 0;
-    int total=car->count+n2_plate_lib.count*nmk;
+    int total=car->count+lib->count*nmk;
     N2Mesh *grown=(N2Mesh *)realloc(car->meshes,(size_t)total*sizeof *grown);
     if(!grown)return 0;
     car->meshes=grown;car->cap=total;
-    for(int k=0;k<nmk;k++)for(int i=0;i<n2_plate_lib.count;i++) {
-        const N2Mesh *src=n2_plate_lib.meshes+i;N2Mesh *dst=car->meshes+car->count;
+    for(int k=0;k<nmk;k++)for(int i=0;i<lib->count;i++) {
+        const N2Mesh *src=lib->meshes+i;N2Mesh *dst=car->meshes+car->count;
         int fl=src->authored_normals?8:5;
         *dst=*src;dst->inst=0;dst->car_source=0;dst->famkey=0;dst->car_part=0;
         dst->car_anim=0;dst->car_mount=N2_MOUNT_BODY;dst->cat=N2_CAR_MISC;dst->vcol=NULL;

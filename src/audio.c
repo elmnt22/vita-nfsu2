@@ -453,6 +453,7 @@ static float gin_voice_read(const GinsuSweep *s, GinVoice *v, double speed) {
    on 0..1 (-1 between updates), placed on the slot's recorded range; hw: the voices' volumes
    (accel, decel), NULL = UG2's load crossfade. Each sweep's recording plays on at its own rate,
    in 11 ms packets; the rpm's place in it glides there in 6 packets (UpdateFrequency, 60 ms). */
+static float g_gin_pmul = 1.0f;   /* xmix: the DMix pitch on the voices gin_layer is about to play (1 = none) */
 static float gin_layer(Ginsu20State *g, float rr, float load, const float *hw) {
     float s_lo = g->slot_lo, s_hi = g->slot_hi;
     if (!(s_hi > s_lo)) { s_lo = g->accel_sweep.rpm_min; s_hi = g->accel_sweep.rpm_max; }
@@ -490,7 +491,7 @@ static float gin_layer(Ginsu20State *g, float rr, float load, const float *hw) {
         float rate = (float)sw->sample_rate / 44100.0f;
         /* below the sweep the lowest cycles play lower (0x473e60:
            frequency = the data's minimum, pitch x rpm / minimum) */
-        double speed = (double)rate * (erpm < sw->rpm_min && sw->rpm_min > 1.0f ? erpm / sw->rpm_min : 1.0f);
+        double speed = (double)rate * (erpm < sw->rpm_min && sw->rpm_min > 1.0f ? erpm / sw->rpm_min : 1.0f) * g_gin_pmul;
         out += gin_voice_read(sw, v, speed) * (a ? wa : wd);
     }
     return out;
@@ -505,7 +506,10 @@ static float gin_layer(Ginsu20State *g, float rr, float load, const float *hw) {
    x 127 / 32767 in the chase views). The engineaudio fields: addcar_hyb.h. */
 static float hyb_clamp01(float x) { return x < 0.0f ? 0.0f : x > 1.0f ? 1.0f : x; }
 static float hyb_step(float v, float t, float st) { float d = t - v; return v + (d > st ? st : d < -st ? -st : d); }
-static void hyb_tick(EngineSynthState *e, float rs, float thr) {
+/* ns: 0x511eb0's smoothing off (the targets taken at once, mixes and volumes): with SFXCTL_Shifting idle
+   (+0x34 == 0) while SFXCTL_AccelTrans +0x80 == 1 (the accel attack), else while Shifting is in state 2
+   (up-shift engaging); car state +0x1c8 (not modelled, 0) would also force the second test */
+static void hyb_tick(EngineSynthState *e, float rs, float thr, int ns) {
     const AcHyb *h = (const AcHyb *)e->hyb;
     if (!e->hn) { for (int k = 0; k < 4; k++) { e->hthr[k] = thr; e->hdr[k] = 0.0f; } e->hrs = rs; e->hn = 1; }
     for (int k = 0; k < 3; k++) { e->hthr[k] = e->hthr[k + 1]; e->hdr[k] = e->hdr[k + 1]; }
@@ -535,13 +539,17 @@ static void hyb_tick(EngineSynthState *e, float rs, float thr) {
         float g0 = c * B + (1.0f - c), g2 = c * C, g1 = c * D;
         g0 += (A0 - g0) * X; g1 += (A2 - g1) * X; g2 *= 1.0f - X;
         float st = L ? 0.2f : 0.08f;
-        e->hl[L].bc = hyb_step(e->hl[L].bc, g0, st);
-        e->hl[L].c0 = hyb_step(e->hl[L].c0, g1, st);
-        e->hl[L].c4 = hyb_step(e->hl[L].c4, g2, st);
+        if (ns) { e->hl[L].bc = g0; e->hl[L].c0 = g1; e->hl[L].c4 = g2; }
+        else {
+            e->hl[L].bc = hyb_step(e->hl[L].bc, g0, st);
+            e->hl[L].c0 = hyb_step(e->hl[L].c0, g1, st);
+            e->hl[L].c4 = hyb_step(e->hl[L].c4, g2, st);
+        }
         float t34 = (float)(int)((float)(int)((a->f110 - a->bc) * X + a->bc) * e->hl[L].bc);
-        e->hl[L].o34 = hyb_step(e->hl[L].o34, t34, 7000.0f);
-        e->hl[L].o38 = hyb_step(e->hl[L].o38, (float)(int)(a->fc * e->hl[L].c0), 7000.0f);
-        e->hl[L].o3c = hyb_step(e->hl[L].o3c, (float)(int)(a->d4 * e->hl[L].c4), 7000.0f);
+        float sv = ns ? 1e9f : 7000.0f;
+        e->hl[L].o34 = hyb_step(e->hl[L].o34, t34, sv);
+        e->hl[L].o38 = hyb_step(e->hl[L].o38, (float)(int)(a->fc * e->hl[L].c0), sv);
+        e->hl[L].o3c = hyb_step(e->hl[L].o3c, (float)(int)(a->d4 * e->hl[L].c4), sv);
         e->hl[L].o70 = hyb_step(e->hl[L].o70, (float)a->f110, 7000.0f);
     }
 }
@@ -589,6 +597,493 @@ static void mwhyb_tick(EngineSynthState *e, float rs, float thr) {
     e->hl[0].o34 = hyb_step(e->hl[0].o34, (float)(int)(e->hl[0].bc * (float)av), 7000.0f);
     e->hl[0].o38 = hyb_step(e->hl[0].o38, (float)(int)(e->hl[0].c0 * (float)h->gav), 7000.0f);
     e->hl[0].o3c = hyb_step(e->hl[0].o3c, (float)(int)(e->hl[0].c4 * (float)h->gdv), 7000.0f);
+}
+
+/* ---- an MW add-on car's sound controllers (MW speed.exe 1.3, the player's EAXCar) ----
+   Run once per 60 Hz sound update in this order, as the game's SFXCTLs: SFXCTL_Physics (the rpm pct
+   through the car's PhysicsRPM_Map spline, x 9000 + 1000; torque = throttle x 100 smoothed 100),
+   SFXCTL_Shifting (the shiftpattern state machine: up disengage stages / engage / post-shift LFO,
+   down disengage / rise / fall / reattach), SFXCTL_AccelTrans (attack and idle rev), SFXCTL_Engine
+   (UpdateRPM / UpdateTorque Average(3) / UpdateVolume / distance filter / UpdateRedlining 0x4BC6A0),
+   then SFXCTL_HybridMotor (UpdateDeltaRPM, the scaled rpm, UpdateDualMixEng 0x4BD650 with its
+   USE_SMOOTHING off on SHFT_UP_ENGAGING / accel attack, the Ginsu cutoff, UpdateVolumeRedlining).
+   The timers are cInterpLine (EAXSndUtil: Length ms / 1000, LINEAR or EQ_PWR_SQ). Data: addcar_mwctl.h. */
+#include "addcar_mwctl.h"
+typedef struct { float cur, st, fin, len, el; int eq, done; } MwLine;
+typedef struct { float v[4]; int n; } MwAvg;
+enum { SH_NONE, SH_UP_DIS, SH_UP_ENG, SH_UP_LFO, SH_DN_DIS, SH_DN_RISE, SH_DN_FALL, SH_DN_REATTACH };
+enum { AT_NONE, AT_ATTACK, AT_IDLE_REV, AT_IDLE_ENG, AT_INT };
+typedef struct {
+    const AcMwCtl *d; const AcMwShift *sp; int lvl, on;
+    float time;                                   /* SndBase::m_fRunningTime */
+    int gear, lgear, acc, aacc, aoacc; float thr, othr, ptrq, prpm;              /* SFXCTL_Physics */
+    int sst, schg, stage, lfo; float tcur, rpmoff, pts[7][2];             /* SFXCTL_Shifting */
+    MwLine srpm, strq, svol, lrpm, lvol; int lra, lrf, lva, lvf;
+    int ast; float tlast; MwLine arpm, avol, atrq;                         /* SFXCTL_AccelTrans */
+    float erpm, eprev, etrq; MwAvg trq; int clutch;                        /* SFXCTL_Engine */
+    unsigned short agr, agv, agt; float rlfo, vlfo, tlfo;
+    MwLine comp[2]; int cst, pcomp; float evol, dfl;
+    int red, bnc; MwLine rfe, rfs;
+    float hprev; MwAvg dlt; float tsteady; int steady;                     /* SFXCTL_HybridMotor */
+    float lpf, redv;
+} MwCtl;
+static MwCtl g_mwc;
+static const AcMwCtl *mw_ctl_of(const char *name) {
+    for (size_t k = 0; k < sizeof k_mwctl / sizeof *k_mwctl; k++) if (!strcmp(k_mwctl[k].name, name)) return &k_mwctl[k];
+    for (size_t k = 0; k < sizeof k_cbctl / sizeof *k_cbctl; k++) if (!strcmp(k_cbctl[k].name, name)) return &k_cbctl[k];
+    return NULL;
+}
+static int mw_is_mw(const AcMwCtl *d) { return d && d >= k_mwctl && d < k_mwctl + sizeof k_mwctl / sizeof *k_mwctl; }
+int audio_mw_tranny(const char *carname) { const AcMwCtl *c = carname ? mw_ctl_of(carname) : NULL; return c && c->tranny; }
+int audio_mw_shifting(void) { return mw_is_mw(g_mwc.d) && g_mwc.sst != SH_NONE; }
+static int mw_cos(int i) { return (int)(32767.0f * cosf((float)i * 3.14159265f / 1024.0f) + 0.5f); }   /* g_nArrayCosTable[513] */
+/* NFSMixShape::GetCurveOutput SHAPE_UP_EQPWR_SQ (Q15 out): DWN_EQPWR_SQ(0x7fff - x) */
+static int mw_up_eqpwr_sq(int x) {
+    x = 0x7fff - (x < 0 ? 0 : x > 0x7fff ? 0x7fff : x);
+    int ix = x >> 6, rem = ((x & 0x1f) << 9) | 0x3ff, m = mw_cos(ix), df = ((mw_cos(ix + 1) - m) * rem) >> 15;
+    if (m) m += df;
+    return (m * m) >> 15;
+}
+/* SHAPE_DWN_ONE_MIN_EQPWR_SQ in dB then back to Q15 (SFXCTL_Engine::UpdateFilterFX): the square of the
+   1 - cos curve; done on Q15 here (the dB round trip only rounds) */
+static int mw_dwn_omeq_sq(int x) {
+    x = x < 0 ? 0 : x > 0x7fff ? 0x7fff : x;
+    int ix = 0x1ff - (x >> 6), o = 0x7fff - mw_cos(ix), df = mw_cos(ix) - mw_cos(ix + 1), rem = ((x & 0x1f) << 9) | 0x3ff;
+    o += (df * rem) >> 15;
+    return (o * o) >> 15;
+}
+static void ml_init(MwLine *l, float s, float f, int ms, int eq) {
+    l->len = (float)ms / 1000.0f; if (l->len <= 0.0f) l->len = 0.01f;
+    l->fin = f; l->st = s; l->eq = eq; l->done = 0; l->cur = s; l->el = 0.0f;
+}
+static void ml_upd(MwLine *l, float dt) {
+    if (l->done) return;
+    l->el += dt;
+    if (l->el > l->len) { l->done = 1; l->cur = l->fin; return; }
+    if (l->eq) {
+        int dl = (int)(l->el * 32767.0f / l->len); dl = dl < 0 ? 0 : dl > 0x7fff ? 0x7fff : dl;
+        l->cur = (l->fin - l->st) * ((float)mw_up_eqpwr_sq(dl) / 32767.0f) + l->st;
+    } else l->cur = (l->fin - l->st) * (l->el / l->len) + l->st;
+}
+static void ml_updf(MwLine *l, float dt, float f) { l->fin = f; ml_upd(l, dt); if (l->done) l->cur = f; }
+static void ma_flush(MwAvg *a, float v, int n) { a->n = n; for (int i = 0; i < n; i++) a->v[i] = v; }
+static void ma_rec(MwAvg *a, float v) { for (int i = 0; i + 1 < a->n; i++) a->v[i] = a->v[i + 1]; a->v[a->n - 1] = v; }
+static float ma_val(const MwAvg *a) { float s = 0.0f; for (int i = 0; i < a->n; i++) s += a->v[i]; return a->n ? s / (float)a->n : 0.0f; }
+static float mw_cl(float v) { return v < 1000.0f ? 1000.0f : v > 10000.0f ? 10000.0f : v; }
+/* Table.cpp Graph::GetValue on the 7 points */
+static float mw_graph(const MwCtl *c, float x) {
+    if (x <= c->pts[0][0]) return c->pts[0][1];
+    if (x >= c->pts[6][0]) return c->pts[6][1];
+    for (int i = 0; i < 6; i++)
+        if (x >= c->pts[i][0] && x < c->pts[i + 1][0]) {
+            float dy = c->pts[i + 1][1] - c->pts[i][1], dx = c->pts[i + 1][0] - c->pts[i][0];
+            return fabsf(dx) > 1e-6f ? (x - c->pts[i][0]) / dx * dy + c->pts[i][1] : dy * 0.5f + c->pts[i][1];
+        }
+    return c->pts[0][1];
+}
+/* FillGraphFromSpline: UBezierLite::Evaluate (the Bezier of the Matrix4's rows) at n / 6, x Time, y RPM */
+static void mw_fill(MwCtl *c, const float cp[4][2], float xs, float ys) {
+    for (int n = 0; n < 7; n++) {
+        float t = (float)n / 6.0f, u = 1.0f - t, b0 = u * u * u, b1 = 3.0f * t * u * u, b2 = 3.0f * t * t * u, b3 = t * t * t;
+        c->pts[n][0] = (b0 * cp[0][0] + b1 * cp[1][0] + b2 * cp[2][0] + b3 * cp[3][0]) * xs;
+        c->pts[n][1] = (b0 * cp[0][1] + b1 * cp[1][1] + b2 * cp[2][1] + b3 * cp[3][1]) * ys;
+    }
+}
+static void mw_eng_set(MwCtl *c, float r) { c->eprev = c->erpm; c->erpm = r; }   /* SFXCTL_Engine::SetEngRPM */
+static void mw_cleanup(MwCtl *c) {   /* CleanUpShiftFX + PostShiftFX_End */
+    c->lfo = 0; c->lra = c->lrf = c->lva = c->lvf = 0;
+    c->sst = SH_NONE; c->schg = SH_NONE;
+}
+static void mw_ctl_init(MwCtl *c, const AcMwCtl *d, int lvl) {
+    memset(c, 0, sizeof *c);
+    c->d = d;
+    if (!c->d) return;
+    c->lvl = lvl < 0 ? 0 : lvl > 3 ? 3 : lvl; c->sp = &c->d->sh[c->lvl];
+    c->gear = c->lgear = 1;
+    c->srpm.done = c->strq.done = c->svol.done = c->lrpm.done = c->lvol.done = 1;
+    c->arpm.done = c->avol.done = c->atrq.done = 1;
+    ma_flush(&c->trq, 0.0f, 3); ma_flush(&c->dlt, 0.0f, 4);
+    c->agr = c->agv = c->agt = 0;
+    c->pcomp = 1; c->cst = 2;            /* bPlayCompression starts true (the constructor) */
+    ml_init(&c->rfe, 1.0f, 1.0f, 0, 0); c->rfe.done = 1;
+    ml_init(&c->rfs, 0.0f, 0.0f, 0, 0); c->rfs.done = 1;
+    c->dfl = 24000.0f; c->lpf = 24000.0f; c->evol = 32767.0f;
+}
+static void mw_ctl_reset(const char *carname, int lvl) { mw_ctl_init(&g_mwc, carname ? mw_ctl_of(carname) : NULL, lvl); }
+static void mw_post_init(MwCtl *c) {   /* PostShiftFX_Init */
+    const AcMwShift *s = c->sp;
+    if (c->gear >= 7) return;
+    float sc = c->gear == 3 ? 0.85f : c->gear == 4 ? 0.7f : c->gear == 5 ? 0.55f : c->gear == 6 ? 0.3f : 1.0f;
+    c->lfo = 1;
+    ml_init(&c->lrpm, (float)s->lfo_rpm_amp * sc, 0.0f, s->lfo_rpm_decay, 0);
+    ml_init(&c->lvol, (float)s->lfo_vol_amp, 0.0f, s->lfo_vol_decay, 0);
+}
+static void mw_post_upd(MwCtl *c, float t) {   /* PostShiftFX_Update */
+    if (!c->lfo) return;
+    ml_upd(&c->lrpm, t); ml_upd(&c->lvol, t);
+    if (c->lrpm.done) { mw_cleanup(c); return; }
+    c->lra = (int)c->lrpm.cur; c->lrf = c->sp->lfo_rpm_freq;
+    c->lva = (int)c->lvol.cur; c->lvf = c->sp->lfo_vol_freq;
+}
+static void mw_shifting(MwCtl *c, float t) {
+    const AcMwShift *s = c->sp;
+    if (c->gear > c->lgear) {          /* BeginUpShift */
+        mw_cleanup(c);
+        if (!(3000.0f > c->prpm)) {
+            c->sst = c->schg = SH_UP_DIS;
+            float at = c->eprev; mw_eng_set(c, at);
+            mw_fill(c, s->dcurve[0], (float)s->dis[0].time, (float)s->dis[0].rpm);
+            c->stage = 0; c->tcur = 0.0f; c->rpmoff = (float)(unsigned short)(int)at;
+            ml_init(&c->srpm, at, at, 0, 0); ml_init(&c->svol, 0.0f, 0.0f, 1, 0); ml_init(&c->strq, c->ptrq, 0.0f, 100, 0);
+        }
+    } else if (c->gear < c->lgear && c->gear != 1) {   /* BeginDownShift */
+        mw_cleanup(c);
+        c->sst = c->schg = SH_DN_DIS;
+        float at = c->eprev; mw_eng_set(c, at);
+        ml_init(&c->strq, c->ptrq, 0.0f, 50, 0);
+        ml_init(&c->srpm, at, mw_cl(at - (float)s->dn_dis_rpm), s->dn_dis_t, 0);
+        ml_init(&c->svol, 0.0f, 0.0f, 1, 0);
+    }
+    /* UpdateGearShiftState */
+    c->schg = SH_NONE;
+    if (c->sst == SH_NONE) return;
+    switch (c->sst) {   /* UpdateRPM / UpdateTorque */
+    case SH_UP_DIS: case SH_UP_ENG: case SH_DN_DIS: case SH_DN_RISE: case SH_DN_FALL: ml_upd(&c->srpm, t); break;
+    default: ml_updf(&c->srpm, t, c->prpm); break;
+    }
+    switch (c->sst) {
+    case SH_UP_DIS: case SH_DN_DIS: case SH_DN_RISE: case SH_DN_FALL: ml_upd(&c->strq, t); break;
+    default: ml_updf(&c->strq, t, c->ptrq); break;
+    }
+    ml_upd(&c->svol, t);
+    mw_post_upd(c, t);
+    c->tcur += t * 1000.0f;
+    float low;
+    switch (c->sst) {
+    case SH_UP_DIS:
+        if (c->tcur > c->pts[6][0]) {
+            if (++c->stage < s->ndis) {
+                mw_fill(c, s->dcurve[c->stage], (float)s->dis[c->stage].time, (float)s->dis[c->stage].rpm);
+                c->tcur = t * 1000.0f;
+                c->rpmoff = (float)(unsigned short)(int)c->srpm.cur;
+                float r = mw_cl(c->rpmoff + mw_graph(c, c->tcur)); ml_init(&c->srpm, r, r, 0, 0);
+                break;
+            }
+            c->sst = c->schg = SH_UP_ENG;
+            mw_fill(c, s->ecurve, (float)s->eng.time, (float)s->eng.rpm);
+            c->tcur = 0.0f; c->rpmoff = (float)(unsigned short)(int)c->prpm;
+            float r = mw_cl(c->rpmoff + mw_graph(c, c->tcur)); ml_init(&c->srpm, r, r, 0, 0);
+            ml_init(&c->strq, c->ptrq, c->ptrq, 0, 0);   /* UP_SHIFTING_TRQ_ATTACH_INITIAL_PERCENT 1.0, 0 ms */
+            ml_init(&c->svol, s->atk_vol, 0.0f, s->atk_t, 0);
+            mw_post_init(c); mw_post_upd(c, t);
+            return;
+        } else { float r = mw_cl(c->rpmoff + mw_graph(c, c->tcur)); ml_init(&c->srpm, r, r, 0, 0); }
+        break;
+    case SH_UP_ENG:
+        if (c->tcur > c->pts[6][0]) { c->sst = c->schg = SH_UP_LFO; return; }
+        c->rpmoff = (float)(unsigned short)(int)c->prpm;
+        { float r = mw_cl(c->rpmoff + mw_graph(c, c->tcur)); ml_init(&c->srpm, r, r, 0, 0); }
+        break;
+    case SH_UP_LFO:
+        if ((!c->lrpm.done || !c->lvol.done) && c->lfo) return;
+        mw_cleanup(c);
+        break;
+    case SH_DN_DIS:
+        if (c->srpm.done) {
+            c->sst = c->schg = SH_DN_RISE;
+            int len = s->dn_rise_t; if (c->gear < 3) len = (int)((float)len * 0.7f);
+            low = c->erpm < 1500.0f ? 0.0f : 1.0f;
+            ml_init(&c->srpm, c->erpm, mw_cl(c->prpm + (float)s->dn_rise_rpm * low), len, 1);
+            ml_init(&c->strq, c->etrq, 100.0f * low, 215, 0);   /* DOWN_SHIFTING_REV_PERCENT / _RAMP_TIME */
+        }
+        break;
+    case SH_DN_RISE:
+        if (c->srpm.done) {
+            c->sst = c->schg = SH_DN_FALL;
+            int len = s->dn_fall_t; if (c->gear < 3 && c->lvl <= 1) len = (int)((float)len * 0.7f);
+            low = c->erpm < 1500.0f ? 0.0f : 1.0f;
+            ml_init(&c->srpm, c->erpm, c->erpm - (float)s->dn_fall_rpm * low, len, 0);
+            ml_init(&c->strq, 100.0f * low, 0.0f, 215, 0);
+        }
+        break;
+    case SH_DN_FALL:
+        if (c->srpm.done) {
+            c->sst = c->schg = SH_DN_REATTACH;
+            float a = fabsf((c->erpm - c->prpm) * s->dn_reattach); a = a < 0.0f ? 0.0f : a > 800.0f ? 800.0f : a;
+            ml_init(&c->srpm, c->erpm, c->prpm, (int)a, 1);
+            ml_init(&c->strq, 0.0f, c->ptrq, 60, 0);
+        }
+        break;
+    case SH_DN_REATTACH:
+        if (c->srpm.done) mw_cleanup(c);
+        break;
+    }
+}
+static void mw_accel(MwCtl *c, float t, float mph) {   /* SFXCTL_AccelTrans::UpdateParams, the player's */
+    const AcMwAccel *a = &c->d->acc;
+    c->aoacc = c->aacc; c->aacc = c->acc;
+    if (c->aacc && !c->aoacc) {
+        int dthr = !(30.0f > c->thr - c->othr);   /* AccelAttackThrottleSensitivity */
+        if (!(mph > 15.0f) && dthr && c->ast == AT_NONE && c->sst == SH_NONE && c->gear == 2 && !(c->prpm > 1500.0f)) {
+            c->ast = AT_IDLE_REV; c->tlast = c->time;   /* BeginAccelTrans_Idle */
+            ml_init(&c->arpm, c->prpm, c->prpm + (float)a->peak_rpm, a->peak_t, 0);
+            ml_init(&c->avol, 0.0f, a->peak_vol, a->peak_t, 0);
+            ml_init(&c->atrq, c->ptrq, c->ptrq, 10, 0);
+        } else if (dthr && c->ast == AT_NONE && c->sst == SH_NONE && !(c->prpm < 3000.0f) &&
+                   !(c->time - c->tlast < 2.0f) && !(c->gear < 3)) {
+            ml_init(&c->arpm, c->prpm + 1000.0f, c->prpm, 500, 1);   /* BeginAccelTrans: AccelAttack_PEAK_RPM / _T */
+            c->ast = AT_ATTACK;
+            ml_init(&c->avol, 0.8f, 0.0f, 200, 0);                   /* AccelAttack_PEAK_VOL / _T */
+            ml_init(&c->atrq, 100.0f, 100.0f, 10, 0);
+            c->tlast = c->time;
+        }
+    }
+    /* UpdateState */
+    ml_upd(&c->avol, t);
+    if (c->ast == AT_IDLE_REV) ml_upd(&c->arpm, t);
+    else if (c->ast != AT_NONE) ml_updf(&c->arpm, t, c->prpm);
+    if (c->ast != AT_NONE) {
+        ml_updf(&c->atrq, t, c->ptrq);
+        if (c->atrq.done) ml_init(&c->atrq, c->ptrq, c->ptrq, 0, 0);
+        if (!c->acc && c->ast != AT_INT) {
+            ml_init(&c->arpm, c->erpm, c->prpm, a->int_t, 1);
+            c->ast = AT_INT;
+            ml_init(&c->avol, c->avol.cur, 0.0f, a->int_t, 0);
+        }
+        if (c->ast == AT_IDLE_REV) {
+            if (c->arpm.done) {
+                c->ast = AT_IDLE_ENG;
+                ml_init(&c->arpm, c->arpm.cur, c->prpm, a->resume_t, 0);
+                ml_init(&c->avol, c->avol.cur, 0.0f, a->resume_t, 0);
+            }
+        } else if (c->arpm.done) c->ast = AT_NONE;
+    }
+}
+static float mw_lfo(unsigned short *ag, int amp, int frq, float t) {   /* UpdateEngineLFO_FX, bSin of a 16-bit angle */
+    frq = frq < 1 ? 1 : frq > 10000 ? 10000 : frq;
+    *ag = (unsigned short)((unsigned short)(*ag + (int)(t / ((float)frq / 1000.0f) * 65535.0f)) % 0xffff);
+    return (float)amp * sinf((float)*ag * 6.2831853f / 65536.0f);
+}
+static void mw_engine(MwCtl *c, float t, int top, float dist) {   /* SFXCTL_Engine::UpdateParams */
+    c->clutch = c->ast == AT_NONE && !(c->erpm > 2500.0f);   /* ShouldTurnOnClutch: CLUTCH_MODEL_RPM_THRESHOLD */
+    if (c->sst != SH_NONE) {
+        if (c->lra) c->rlfo = mw_lfo(&c->agr, c->lra, c->lrf, t);
+        if (c->lva) c->vlfo = mw_lfo(&c->agv, c->lva, c->lvf, t);
+    } else { c->vlfo = c->rlfo = c->tlfo = 0.0f; c->agr = c->agv = c->agt = 16535; }
+    /* UpdateCompression: two EQ_PWR_SQ stages 0 -> d -> 0, d 25..125 rpm, 25..125 ms each */
+    if (c->cst < 2) {
+        ml_upd(&c->comp[c->cst], t);
+        if (c->comp[c->cst].done && c->cst == 0) c->cst = 1;
+        else if (c->comp[c->cst].done) c->cst = 2;
+    }
+    if (c->pcomp) {
+        int dur = rand() % 100 + 25; float dr = (float)(rand() % 100) + 25.0f;
+        ml_init(&c->comp[0], 0.0f, dr, dur, 1); ml_init(&c->comp[1], dr, 0.0f, dur, 1);
+        c->cst = 0; c->pcomp = 0;
+    }
+    float cmp = c->cst < 2 ? c->comp[c->cst].cur : 0.0f;
+    /* UpdateRPM */
+    float cur = c->sst != SH_NONE ? c->srpm.cur : c->ast != AT_NONE ? c->arpm.cur : c->prpm;
+    if (c->clutch && c->sst == SH_NONE)   /* smooth(EngRPM, PhysRPM, 999, CLUTCH_MODEL_RPM_DELTA 60) */
+        cur = c->prpm > c->erpm + 999.0f ? c->erpm + 999.0f : c->prpm < c->erpm - 60.0f ? c->erpm - 60.0f : c->prpm;
+    mw_eng_set(c, cur + c->rlfo + cmp + c->rlfo);   /* RPM_LFO goes in twice, as the game's */
+    /* UpdateTorque */
+    if (c->sst != SH_NONE) ma_flush(&c->trq, c->strq.cur, 3);
+    else if (c->ast != AT_NONE) ma_flush(&c->trq, c->atrq.cur, 3);
+    else ma_rec(&c->trq, c->ptrq);
+    c->etrq = ma_val(&c->trq) + c->tlfo;
+    /* UpdateVolume */
+    int ev = 0x7fff;
+    if (c->sst != SH_NONE) ev += (int)((float)ev * c->svol.cur);
+    c->evol = (float)(ev + (int)c->vlfo);
+    /* UpdateFilterFX: CamMaxFilterDist 88 / 2, LP_CUTOFF_FREQ_AT_MAX_DIST 725 */
+    float f = (dist - 6.5f) / 44.0f; f = f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f;
+    int q = mw_dwn_omeq_sq((int)(f * 32766.0f));
+    int df = (int)((float)q * 0.7103183f + 725.0f); c->dfl = (float)(df < 0 ? 0 : df > 0x7fff ? 0x7fff : df);
+    /* UpdateRedlining (PC 0x4BC6A0: on only out of top gear) */
+    if (!c->red) {
+        if (c->sst == SH_NONE && c->gear != top && c->erpm > 9800.0f) {
+            c->red = 1;
+            float g = ((float)c->gear - 1.0f) / 4.0f; g = (g < 0.0f ? 0.0f : g > 1.0f ? 1.0f : g) * 4.0f + 1.0f;   /* RedLineDelayPerGear */
+            ml_init(&c->rfe, c->rfe.cur, 0.15f, (int)(450.0f * c->rfe.cur * g), 0);
+            ml_init(&c->rfs, c->rfs.cur, 0.85f, (int)(120.0f * (1.0f - c->rfs.cur) * g), 0);
+        }
+    } else if (c->erpm < 9800.0f || c->sst != SH_NONE) {
+        c->red = 0;
+        ml_init(&c->rfe, c->rfe.cur, 1.0f, (int)(50.0f * (1.0f - c->rfe.cur)), 0);
+        ml_init(&c->rfs, c->rfs.cur, 0.0f, (int)(50.0f * c->rfs.cur), 0);
+    }
+    ml_upd(&c->rfe, t); ml_upd(&c->rfs, t);
+}
+static void mw_hybrid(EngineSynthState *e, MwCtl *c, float mph) {   /* SFXCTL_HybridMotor::UpdateParams */
+    const AcMwHybV *h = &((const AcMwHyb *)e->mwhyb)->v;
+    float phd = c->prpm - c->hprev, aud = c->erpm - c->eprev;   /* UpdateDeltaRPM */
+    c->hprev = c->prpm;
+    if (c->ast != AT_NONE) ma_flush(&c->dlt, c->ast == AT_ATTACK ? phd : aud, 4);
+    else if (c->sst != SH_NONE) {
+        if (c->sst == SH_DN_RISE) ma_flush(&c->dlt, aud, 4);
+        else if (c->schg == SH_UP_ENG) ma_flush(&c->dlt, fabsf(phd), 4);
+        else if (c->sst == SH_UP_ENG || c->sst == SH_UP_LFO) ma_rec(&c->dlt, fabsf(aud));
+        else ma_rec(&c->dlt, aud);
+    } else ma_rec(&c->dlt, phd);
+    float dr = ma_val(&c->dlt);
+    float er = mw_cl(c->erpm);
+    float sr = (er - 1000.0f) / 9000.0f * (h->maxr - h->minr) + h->minr;   /* m_GinsuScaledRPM */
+    e->hl[0].p = sr;
+    /* UpdateDualMixEng */
+    float X = hyb_clamp01(c->etrq / 35.0f);
+    e->hT = c->etrq;
+    int sm = !(c->sst == SH_UP_ENG) && !(c->sst == SH_NONE && c->ast == AT_ATTACK);
+    float r = fabsf(dr + 10.0f);
+    float pa = h->adt > 0.0f ? hyb_clamp01(1.0f - (h->adt - r) / h->adt) : 0.0f;
+    float pd = h->ddt > 0.0f ? hyb_clamp01(1.0f - (h->ddt - r) / h->ddt) : 0.0f;
+    int dif = (int)h->dmax - (int)h->dmin;
+    float x1 = (float)h->dmin, x2 = (float)h->dmin + (float)dif * h->fout, x3 = (float)h->dmax - (float)dif * h->fin, x4 = (float)h->dmax, cf;
+    if (sr <= x1 || sr >= x4) cf = 0.0f;
+    else if (sr < x2) cf = (sr - x1) / (x2 - x1);
+    else if (sr <= x3) cf = 1.0f;
+    else cf = (x4 - sr) / (x4 - x3);
+    float aA = pa * (h->al - h->as) + h->as, aG = pa * (h->gl - h->gs) + h->gs;
+    float dA = pd * (h->dal - h->das) + h->das, dG = pd * (h->dgl - h->dgs) + h->dgs;
+    dA = (1.0f - cf) + cf * dA; dG = cf * dG;
+    float nA = (aA - dA) * X + dA, nD = (0.0f - dG) * X + dG, nG = (aG - h->negs) * X + h->negs;
+    float dcut = (float)h->lpf < c->dfl ? (float)h->lpf : c->dfl;
+    float ncut = (float)(int)((25000.0f - dcut) * X + dcut);
+    if (sm) {
+        e->hl[0].bc = hyb_step(e->hl[0].bc, nA, 0.2f);
+        e->hl[0].c0 = hyb_step(e->hl[0].c0, nG, 0.2f);
+        e->hl[0].c4 = hyb_step(e->hl[0].c4, nD, 0.2f);
+        e->hl[0].o70 = hyb_step(e->hl[0].o70, ncut, 6000.0f);   /* m_EngineMix.Cutoff, LPFSmoothing */
+    } else { e->hl[0].bc = nA; e->hl[0].c0 = nG; e->hl[0].c4 = nD; e->hl[0].o70 = ncut; }
+    c->lpf = e->hl[0].o70 < c->dfl ? e->hl[0].o70 : c->dfl;   /* m_GinsuLPFVal */
+    float vf = c->evol / 32767.0f;   /* EngineCtlVolFactor */
+    int av = (int)(((float)h->aemsv - (float)h->daemsv) * X + (float)h->daemsv);
+    float vA = (float)(int)(e->hl[0].bc * (float)av * vf);
+    float vG = (float)(int)(e->hl[0].c0 * (float)h->gav * vf);
+    float vD = (float)(int)(e->hl[0].c4 * (float)h->gdv * vf);
+    if (sm) {
+        e->hl[0].o34 = hyb_step(e->hl[0].o34, vA, 7000.0f);
+        e->hl[0].o38 = hyb_step(e->hl[0].o38, vG, 7000.0f);
+        e->hl[0].o3c = hyb_step(e->hl[0].o3c, vD, 7000.0f);
+    } else { e->hl[0].o34 = vA; e->hl[0].o38 = vG; e->hl[0].o3c = vD; }
+    c->redv = (float)(int)((float)h->aemsv * vf);
+    /* UpdateVolumeRedlining: on the stored volumes */
+    c->redv = (float)(int)(c->redv * c->rfs.cur);
+    e->hl[0].o34 = (float)(int)(e->hl[0].o34 * c->rfe.cur);
+    e->hl[0].o38 = (float)(int)(e->hl[0].o38 * c->rfe.cur);
+    e->hl[0].o3c = (float)(int)(e->hl[0].o3c * c->rfe.cur);
+    /* UpdateMixerOutputs: steady cruising replays the compression every 60..209 updates after 3 s */
+    int on = 0;
+    if (mph > 30.0f && fabsf(dr) < 30.0f) on = c->time > c->tsteady + 3.0f; else c->tsteady = c->time;
+    if (on) { if (c->steady == 0) { c->steady = rand() % 150 + 60; c->pcomp = 1; } c->steady--; }
+    else c->tsteady = c->time;
+}
+/* one 60 Hz sound update of the chain; pct = the engine rpm on IDLE..RED_LINE (0..1), thr 0..100 */
+static void mw_ctl_tick(EngineSynthState *e, float pct, float thr, int gear, int top, float mph, float dist) {
+    MwCtl *c = &g_mwc;
+    const float t = 735.0f / 44100.0f;
+    c->time += t;
+    if (!c->on) {   /* InitSFX: the engine starts at the physics rpm */
+        c->on = 1; c->gear = c->lgear = gear;
+        memset(e->hl, 0, sizeof e->hl);
+    }
+    /* SFXCTL_Physics::UpdateParams */
+    c->lgear = c->gear; c->gear = gear;
+    c->othr = c->thr; c->thr = thr;
+    if (c->thr > 30.0f) c->acc = 1; else c->acc = 0;
+    c->ptrq = c->thr > c->ptrq + 100.0f ? c->ptrq + 100.0f : c->thr < c->ptrq - 100.0f ? c->ptrq - 100.0f : c->thr;
+    pct = hyb_clamp01(pct);
+    {   const float *m = c->d->map; float u = 1.0f - pct;   /* GetValueFromSpline: the rows' y */
+        float rm = u * u * u * m[0] + 3.0f * pct * u * u * m[1] + 3.0f * pct * pct * u * m[2] + pct * pct * pct * m[3];
+        c->prpm = rm * 9000.0f + 1000.0f;
+    }
+    if (c->on == 1) { c->on = 2; c->erpm = c->eprev = c->hprev = c->prpm; }
+    mw_shifting(c, t);
+    mw_accel(c, t, mph);
+    mw_engine(c, t, top, dist);
+    mw_hybrid(e, c, mph);
+#ifdef OPENUG2_SIM_PRE_H
+    {   static int n, lsst = -1, last = -1;   /* test aid: the chain's values, 4 a second and on each state change */
+        if (++n >= 15 || c->sst != lsst || c->ast != last) {
+            n = 0; lsst = c->sst; last = c->ast;
+            printf("[mwctl] t %.2f pct %.3f phys %.0f eng %.0f trq %.1f gear %d/%d sh %d st %d at %d vol %.0f red %d fe %.3f fs %.3f "
+                   "mix %.2f/%.2f/%.2f v %.0f/%.0f/%.0f lpf %.0f dfl %.0f dist %.1f redv %.0f lfo %.0f\n",
+                   (double)c->time, (double)pct, (double)c->prpm, (double)c->erpm, (double)c->etrq, c->gear, top, c->sst, c->stage,
+                   c->ast, (double)c->evol, c->red, (double)c->rfe.cur, (double)c->rfs.cur, (double)e->hl[0].bc, (double)e->hl[0].c0,
+                   (double)e->hl[0].c4, (double)e->hl[0].o34, (double)e->hl[0].o38, (double)e->hl[0].o3c, (double)c->lpf,
+                   (double)c->dfl, (double)dist, (double)c->redv, (double)c->rlfo);
+        }
+    }
+#endif
+}
+
+/* a Carbon car's chain for its states (NFSC SFXCTL_Shifting 0x518940 / AccelTrans 0x519470: MW's machines,
+   the car's own Carbon shiftpattern / exhaust-engineaudio acceltrans, k_cbctl); its mix stays hyb_tick's */
+static void cb_ctl_tick(float pct, float thr, int gear, int top, float mph) {
+    MwCtl *c = &g_mwc;
+    const float t = 735.0f / 44100.0f;
+    c->time += t;
+    if (!c->on) { c->on = 1; c->gear = c->lgear = gear; }
+    c->lgear = c->gear; c->gear = gear;
+    c->othr = c->thr; c->thr = thr;
+    c->acc = c->thr > 30.0f;
+    c->ptrq = c->thr > c->ptrq + 100.0f ? c->ptrq + 100.0f : c->thr < c->ptrq - 100.0f ? c->ptrq - 100.0f : c->thr;
+    float p = hyb_clamp01(pct), u = 1.0f - p; const float *m = c->d->map;
+    c->prpm = (u * u * u * m[0] + 3.0f * p * u * u * m[1] + 3.0f * p * p * u * m[2] + p * p * p * m[3]) * 9000.0f + 1000.0f;
+    if (c->on == 1) { c->on = 2; c->erpm = c->eprev = c->hprev = c->prpm; }
+    mw_shifting(c, t);
+    mw_accel(c, t, mph);
+    mw_engine(c, t, top, 0.0f);
+#ifdef OPENUG2_SIM_PRE_H
+    {   static int lsst = -1, last = -1;
+        if (c->sst != lsst || c->ast != last) {
+            lsst = c->sst; last = c->ast;
+            printf("[cbctl] t %.2f pct %.3f phys %.0f gear %d sh %d at %d\n", (double)c->time, (double)pct, (double)c->prpm, c->gear, c->sst, c->ast);
+        }
+    }
+#endif
+}
+
+/* H5: an MW add-on AI car's SFXCTL chain (CSTATEMGR_AICar: CARSFX_AEMSEngine on SFXCTL_Engine, which reads the
+   shifting / accel-transition controllers without a null check, so the AI car runs them too) fed from its own
+   msim state: SFXCTL_Physics (PhysicsRPM_Map, torque = throttle x 100), Shifting, AccelTrans, Engine; no
+   HybridMotor (AEMS only). Stepped at the 60 Hz sound rate. out: EngRPM, EngTorque, m_iEngineVol. */
+static MwCtl g_mwai[8];
+static float g_mwai_t[8];
+int audio_mw_ai(int k, const char *car, float pct, float thr, int gear, int top, float mph, float dt, float out[3]) {
+    if (k < 0 || k >= 8) return 0;
+    MwCtl *c = &g_mwai[k];
+    const AcMwCtl *d = car ? mw_ctl_of(car) : NULL;
+    if (!d) { c->d = NULL; return 0; }
+    if (c->d != d || dt < 0.0f) { mw_ctl_init(c, d, 0); g_mwai_t[k] = 0.0f; }   /* the stock ShiftSND(0) */
+    const float t = 735.0f / 44100.0f;
+    g_mwai_t[k] += dt > 0.0f ? dt : 0.0f;
+    for (int n = 0; g_mwai_t[k] >= t && n < 8; n++) {
+        g_mwai_t[k] -= t;
+        c->time += t;
+        if (!c->on) { c->on = 1; c->gear = c->lgear = gear; }
+        c->lgear = c->gear; c->gear = gear;
+        c->othr = c->thr; c->thr = thr;
+        c->acc = c->thr > 30.0f;
+        c->ptrq = c->thr > c->ptrq + 100.0f ? c->ptrq + 100.0f : c->thr < c->ptrq - 100.0f ? c->ptrq - 100.0f : c->thr;
+        float p = hyb_clamp01(pct), u = 1.0f - p; const float *m = d->map;
+        c->prpm = (u * u * u * m[0] + 3.0f * p * u * u * m[1] + 3.0f * p * p * u * m[2] + p * p * p * m[3]) * 9000.0f + 1000.0f;
+        if (c->on == 1) { c->on = 2; c->erpm = c->eprev = c->hprev = c->prpm; }
+        mw_shifting(c, t);
+        mw_accel(c, t, mph);
+        mw_engine(c, t, top, 0.0f);
+    }
+    if (g_mwai_t[k] > t) g_mwai_t[k] = 0.0f;
+    if (c->on < 2) return 0;
+    out[0] = c->erpm; out[1] = c->etrq; out[2] = c->evol;
+    return 1;
+}
+int audio_mw_ai_state(int k, float *prpm, int *acc, int *ns) {
+    if (k < 0 || k >= 8 || !g_mwai[k].d || g_mwai[k].on < 2) return 0;
+    const MwCtl *c = &g_mwai[k];
+    *prpm = c->prpm; *acc = c->acc;
+    *ns = c->sst == SH_NONE ? c->ast == AT_ATTACK : c->sst == SH_UP_ENG;
+    return 1;
 }
 
 /* Per-car audio rows, from SPEED2.EXE: fn 0x459240 maps the car type (GLOBALB
@@ -707,6 +1202,7 @@ int audio_load_ginsu_sweeps(const char *dataroot, const char *carname) {
     Ginsu20State *g = &g_engine.gin;
     g_engine.hyb = NULL;
     g_engine.mwhyb = NULL;
+    g_mwc.d = NULL;
     gin_drop(&g_engine.gin2);
     gin_drop(g);
     char dirp[512], up_car[64], up_f[256];
@@ -732,6 +1228,7 @@ int audio_load_ginsu_sweeps(const char *dataroot, const char *carname) {
             memset(g_engine.hl, 0, sizeof g_engine.hl);
             g_engine.hn = 0;
             g_engine.hyb = hy;
+            mw_ctl_reset(carname, g_ptrans_want);   /* Carbon: its SFXCTL_Shifting / AccelTrans (k_cbctl) */
             printf("engine sounds: add-on %s exhaust: %s + %s\n", carname, acl, x->decel_is_alias ? "(no decel)" : dcl);
         }
         /* H5: MW: HybridMotor's mix on the two voices, played at the scaled rpm (MinRPM..MaxRPM) */
@@ -741,6 +1238,7 @@ int audio_load_ginsu_sweeps(const char *dataroot, const char *carname) {
             memset(g_engine.hl, 0, sizeof g_engine.hl);
             g_engine.hn = 0;
             g_engine.mwhyb = mh;
+            mw_ctl_reset(carname, g_ptrans_want);   /* its SFXCTL chain (shiftpattern by transmission level) */
             printf("engine sounds: add-on %s: MW mix, rpm %d..%d\n", carname, (int)mh->v.minr, (int)mh->v.maxr);
         }
         goto loaded;
@@ -970,6 +1468,7 @@ static int abk_clip(const char *path, int want, Clip *out) {
 int audio_load_shift_bank(const char *dataroot, const char *carname) {
     const char *bank = k_gear_bank[k_row_gear[car_audio_row(carname)][g_ptrans_want]];
     g_ptrans_lvl = g_ptrans_want;
+    if (g_mwc.d) { g_mwc.lvl = g_ptrans_want; g_mwc.sp = &g_mwc.d->sh[g_mwc.lvl]; }   /* MW: ShiftSND(level) */
     char path[512];
     if (carname && addcar_shift_path(carname, g_ptrans_want, path, sizeof path)) bank = path;   /* F7: its own game's */
     else snprintf(path, sizeof path, "%s/SOUND/SHIFTING/%s.abk", dataroot, bank);
@@ -1134,6 +1633,14 @@ int audio_player_turbo_rec(void) { return g_pturbo_rec; }
 static int g_pturbo_lvl, g_pnos_lvl, g_pturbo_row = -1, g_pnos_bank = -1;
 static char g_proot[512];
 static int turbo_load_row(const char *dataroot, int row);
+static int abk_bank(const char *path, Clip *out, int max);
+static int bnkl_decode(const unsigned char *d, long len, long boff, Clip *out, int max, int want);
+static Clip g_pturbob[8];
+static Clip g_aiee_clip[AUDIO_ADDON_AIBANKS][16];   /* H5: MW add-on AI banks' CAR_xx_ENG_MB_EE sounds */
+static int g_aiee_n[AUDIO_ADDON_AIBANKS];
+int audio_aiee_ok(int b) { return b >= 0 && b < AUDIO_ADDON_AIBANKS && g_aiee_n[b] > 0; }
+static int g_pturbob_n;
+int audio_pturbo_patch(void) { return g_pturbob_n > 0; }
 
 static char g_pturbo_car[32];   /* F7: an add-on player car (its own turbo banks), "" = UG2 */
 /* the turbo id the player's car plays at a turbo level (-1: an add-on car with no turbo sound there) */
@@ -1161,6 +1668,9 @@ static int turbo_load_row(const char *dataroot, int row) {
     g_turbo_whine = c[0];
     for (int i = 0; i < 3; i++) g_bov_clip[i] = c[i + 1];
     g_pturbo_rec = n ? t : -1;
+    /* H5: an add-on bank with its own turbosfx: every bank sound, for its FX_TURBO patch (carsfx.c player_turbo_patch) */
+    for (int i = 0; i < 8; i++) clip_free(&g_pturbob[i]);
+    g_pturbob_n = n && t >= 15 && audio_turbo_tsfx(t) ? abk_bank(path, g_pturbob, 8) : 0;
     printf("turbo sounds: %s (row %d, turbo level %d), %d clips\n", path[0] ? path : "none (no turbo sound)", row,
            turbo_lvl(g_pturbo_lvl), n);
     return n;
@@ -1460,6 +1970,7 @@ static int sweep_bank(const char *carname, AiBank *bk) {
     for (int L = 0; L < 2; L++) { free_sweep(&sw[L][0]); free_sweep(&sw[L][1]); }
     return got;
 }
+#include "cbai_gin.inc"   /* a Carbon add-on opponent's 4-voice Ginsu (OPENUG2_CB_AI_GINSU) */
 int audio_load_ai_addon_banks(const char *const *cars, int n) {
     static const int want[7] = { 0, 1, 2, 3, 4, 5, 6 };
     int ok = 0;
@@ -1467,11 +1978,23 @@ int audio_load_ai_addon_banks(const char *const *cars, int n) {
         AiBank *bk = &g_aibank[3 + b];
         for (int k = 0; k < 7; k++) clip_free(&bk->c[k]);
         bk->ok = 0;
+        /* H5: an MW car's AI engine is CARSFX_AEMSEngine: its CAR_<CarID>_ENG_MB_EE patch (SPU_or_EE 1, MW PC
+           0x4E8880); its sounds here, the patch in carsfx.c ai_ee_update */
+        for (int v = 0; v < AUDIO_FXVOICES; v++) if (g_fxvoice[v].set == AFX_AIEE + b) g_fxvoice[v].on = 0;   /* the AI turbo load after it resets the mixer states */
+        for (int k = 0; k < 16; k++) clip_free(&g_aiee_clip[b][k]);
+        g_aiee_n[b] = 0;
+        if (b < n && cars[b] && addcar_mwhyb(cars[b])) {
+            char ep[512];
+            if (addcar_ee_path(cars[b], 0, ep, sizeof ep)) g_aiee_n[b] = abk_bank(ep, g_aiee_clip[b], 16);
+            printf("car sounds: AI EE bank %d = add-on %s, %d sounds\n", b, cars[b], g_aiee_n[b]);
+        }
+        cbg_free_bank(b);
         if (b >= n || !cars[b]) continue;
         char path[512];
         int got;
         const char *how;
         if (addcar_ai_spu_path(cars[b], path, sizeof path)) { got = abk_clips(path, want, 7, bk->c); how = path; }
+        else if (cbg_load_bank(b, cars[b])) { got = 7; how = "its own engine sweeps (4-voice Ginsu)"; }
         else { got = sweep_bank(cars[b], bk); how = "its own engine sweeps"; }
         bk->ok = got == 7;
         if (!bk->ok) for (int k = 0; k < 7; k++) clip_free(&bk->c[k]);
@@ -1517,7 +2040,7 @@ int audio_load_carfx_banks(const char *dataroot, const int *coll, int ncoll) {
     }
     snprintf(path, sizeof path, "%s/SOUND/IG_GLOBAL/MB_Stitch_Whoosh.abk", dataroot);
     int nw = abk_clips(path, ids, 16, g_woosh_clip);
-    int want[94], nwant = 0;
+    int want[94] = { 0 }, nwant = 0;
     for (int i = 0; i < ncoll; i++) {
         int dup = 0;
         for (int j = 0; j < nwant; j++) dup |= want[j] == coll[i];
@@ -1584,6 +2107,12 @@ static int abk_bank_sel(const char *path, Clip *out, int max, int want) {
         }
         free(d); return n;
     }
+    int loaded = bnkl_decode(d, len, boff, out, max, want);
+    free(d);
+    return loaded;
+}
+/* the sounds of the BNKl at boff by bank index (entry 0 is 0) */
+static int bnkl_decode(const unsigned char *d, long len, long boff, Clip *out, int max, int want) {
     int cnt = d[boff + 6] | d[boff + 7] << 8, loaded = 0;
     for (int i = 0; i < cnt && i < max; i++) {
         long a = boff + 0x14 + 4 * i;
@@ -1612,7 +2141,6 @@ static int abk_bank_sel(const char *path, Clip *out, int max, int want) {
         out[i].loop_end = le > ls && le < count ? le : 0;
         loaded++;
     }
-    free(d);
     return loaded;
 }
 static int abk_bank(const char *path, Clip *out, int max) { return abk_bank_sel(path, out, max, -1); }
@@ -1748,17 +2276,39 @@ int audio_load_ee_bank(int set, const unsigned char *d, long len) {
     audio_hold(1);
     for (int v = 0; v < AUDIO_FXVOICES; v++) if (g_fxvoice[v].set == set) { g_fxvoice[v].on = 0; g_fvs[v].live = 0; }
     for (int i = 0; i < 16; i++) clip_free(&c[i]);
-    int got = d ? s10a_decode(d, len, c, 16) : 0, n = got;
+    /* H5: an MW EE bank (CAR_xx_ENG_MB_EE, CAR_TRANNY) carries a BNKl: its sounds by bank index, as the
+       UG2 / MW patches' sample lists name them; a Carbon one the S10A after the patch */
+    long boff = d && len > 0x40 && !memcmp(d, "ABKC", 4) ? (long)rd32(d + 0x18) : -1;
+    int mwb = boff > 0 && boff + 0x18 <= len && !memcmp(d + boff, "BNKl", 4);
+    int got = !d ? 0 : mwb ? bnkl_decode(d, len, boff, c, 16, -1) : s10a_decode(d, len, c, 16), n = got;
     audio_hold(0);
     unsigned kb = 0;
     for (int i = 0; i < 16; i++) kb += c[i].n * 2u / 1024;
     if (d) printf("audio: EE bank %d: %d of %d sounds, %u KB PCM\n", set - AFX_EEENG, got, n, kb);
     return got;
 }
+/* xmix (carsfx.c): the player add-on car's DMix on its Ginsu voices, set on the main thread */
+static volatile float g_xd_gain[2] = { 1.0f, 1.0f }, g_xd_lpf[2] = { 25000.0f, 25000.0f }, g_xd_pmul = 1.0f;
+void audio_addon_dmix(const float gain[2], const float lpf[2], float pmul) {
+    for (int i = 0; i < 2; i++) { g_xd_gain[i] = gain ? gain[i] : 1.0f; g_xd_lpf[i] = lpf ? lpf[i] : 25000.0f; }
+    g_xd_pmul = pmul > 0.0f ? pmul : 1.0f;
+}
+/* the mixmap inputs of the player's add-on car's SFXCTLs: SFXCTL_Physics' PhysicsRPM and accelerating
+   flag, SFXCTL_Shifting's state, SFXCTL_HybridMotor's AvgDeltaRPM and AccelDeltaRPMThreshold */
+int audio_addon_ctl(float *prpm, int *acc, int *updis, int *shift, float *dlast, float *dthr) {
+    const EngineSynthState *e = &g_engine;
+    if (!g_mwc.d) return 0;
+    *prpm = g_mwc.prpm; *acc = g_mwc.acc; *updis = g_mwc.sst == SH_UP_DIS; *shift = g_mwc.sst != SH_NONE;
+    if (e->mwhyb) { *dlast = ma_val(&g_mwc.dlt); *dthr = ((const AcMwHyb *)e->mwhyb)->v.adt; }
+    else if (e->hyb) { *dlast = 0.25f * (e->hdr[0] + e->hdr[1] + e->hdr[2] + e->hdr[3]); *dthr = ((const AcHyb *)e->hyb)->l[0].v.f100; }
+    else { *dlast = 0.0f; *dthr = 0.0f; }
+    return 1;
+}
 int audio_hyb_ee(int L, int *rpm, int *thr, int *vol, int *o70) {
     const EngineSynthState *e = &g_engine;
     if (e->mwhyb && L == 0) {   /* H5: MW CARSFX_GinsuEngine::SetEngineParams: the scaled rpm, torque x 10.24, m_EngVolAEMS */
-        *rpm = (int)e->hl[0].p; *thr = (int)(e->hT * 10.24f); *vol = (int)e->hl[0].o34; *o70 = 0;
+        /* o70 = m_EngVolRedLine (Csis::CAR MAX_RPM, the redline voice; UpdateVolumeRedlining) */
+        *rpm = (int)e->hl[0].p; *thr = (int)(e->hT * 10.24f); *vol = (int)e->hl[0].o34; *o70 = g_mwc.d ? (int)g_mwc.redv : 0;
         return 1;
     }
     if (!e->hyb || L < 0 || L > 1) return 0;
@@ -1797,6 +2347,10 @@ static const Clip *fx_clip(int set, int k) {
     case AFX_PMAIN: return k < 32 ? &g_pmain_clip[k] : NULL;
     case AFX_EEENG: return k < 16 ? &g_ee_clip[0][k] : NULL;
     case AFX_EEEXH: return k < 16 ? &g_ee_clip[1][k] : NULL;
+    case AFX_PTURBOB: return k < 8 ? &g_pturbob[k] : NULL;
+    case AFX_AIEE: case AFX_AIEE + 1: case AFX_AIEE + 2: case AFX_AIEE + 3:
+    case AFX_AIEE + 4: case AFX_AIEE + 5: case AFX_AIEE + 6: case AFX_AIEE_END:
+        return k < 16 ? &g_aiee_clip[set - AFX_AIEE][k] : NULL;
     case AFX_PTURBO: return k == 0 ? &g_turbo_whine : k <= 3 ? &g_bov_clip[k - 1] : NULL;
     default:
         if (set >= AFX_TURBO && set < AFX_TURBO + 8 && k < 8) return &g_aiturbo[set - AFX_TURBO].c[k];
@@ -1888,6 +2442,7 @@ static void car_voice_mix(int v, float *acc, float *side, int n) {
     AudioCarVoice *cv = &g_carvoice[v];
     CarVoiceState *st = &g_cvs[v];
     int on = cv->on, bank = cv->bank;
+    if (cbg_mix(v, acc, side, n)) return;   /* a Carbon add-on opponent: its own 4-voice Ginsu */
     float g1 = on ? cv->gain : 0.0f;
     if (g1 > 4.0f) g1 = 4.0f;
     if (g1 < 1e-4f && st->gain < 1e-4f) { st->gain = 0.0f; return; }
@@ -2368,16 +2923,55 @@ static void audio_mix_body(void *ud, Uint8 *stream, int len) {
                 float rr = ((g->avg[0] + g->avg[1] + g->avg[2]) / 3.0f - 1000.0f) / 9000.0f;
                 if (rr < 0.0f) rr = 0.0f; if (rr > 1.0f) rr = 1.0f;
                 trr = rr;
-                if (e->hyb) hyb_tick(e, rs, load * 100.0f);
+                if (e->hyb) {   /* Carbon: the shift / accel states turn 0x511eb0's smoothing off */
+                    int ns = 0;
+                    if (g_mwc.d && !mw_is_mw(g_mwc.d)) {
+                        float ml = e->mw_ok ? e->mw_idle : lo, mh = e->mw_ok ? e->mw_red : hi;
+                        cb_ctl_tick((target - ml) / (mh - ml), load * 100.0f, e->mw_gear, e->mw_top, e->mw_mph);
+                        ns = g_mwc.sst == SH_NONE ? g_mwc.ast == AT_ATTACK : g_mwc.sst == SH_UP_ENG;
+                    }
+                    hyb_tick(e, rs, load * 100.0f, ns);
+                }
+                else if (e->mwhyb && g_mwc.d) {   /* MW: the SFXCTL chain; the Ginsu plays SFXCTL_Engine's EngRPM */
+                    float ml = e->mw_ok ? e->mw_idle : lo, mh = e->mw_ok ? e->mw_red : hi;
+                    mw_ctl_tick(e, (target - ml) / (mh - ml), load * 100.0f, e->mw_gear, e->mw_top, e->mw_mph, e->mw_dist);
+                    trr = hyb_clamp01((g_mwc.erpm - 1000.0f) / 9000.0f);
+                }
                 else if (e->mwhyb) mwhyb_tick(e, rs, load * 100.0f);
             }
             float hw[2] = { e->hl[0].o38 / 32767.0f, e->hl[0].o3c / 32767.0f };
-            eng = gin_layer(g, trr, e->current_load, e->hyb || e->mwhyb ? hw : NULL) * master;
+            /* xmix: an add-on car's DMix (its game's mixmap, carsfx.c): MW GinsuEngine VOL slot 2 / PITCH slot 4,
+               Carbon CAR_ENG slot 2 / CAR slot 5, pitch slot 7, low pass slots 8 / 9 */
+            const int xd = e->hyb || e->mwhyb;
+            g_gin_pmul = xd ? g_xd_pmul : 1.0f;
+            eng = gin_layer(g, trr, e->current_load, xd ? hw : NULL) * master * (xd ? g_xd_gain[0] : 1.0f);
+            if (e->hyb) {   /* Carbon: each layer's SNDCTRL_lowpass (one pole at that corner) */
+                static float lz0;
+                float fc = g_xd_lpf[0];
+                if (fc < 20000.0f) { lz0 += (eng - lz0) * (1.0f - expf(-6.2831853f * (fc > 50.0f ? fc : 50.0f) / 44100.0f)); eng = lz0; }
+                else lz0 = eng;
+            }
             if (e->hyb && e->gin2.has_gin_data) {   /* the exhaust layer: HybridMotor's two voices */
                 float xw[2] = { e->hl[1].o38 / 32767.0f, e->hl[1].o3c / 32767.0f };
-                eng += gin_layer(&e->gin2, trr, e->current_load, xw) * master;
+                float ex = gin_layer(&e->gin2, trr, e->current_load, xw) * master * g_xd_gain[1];
+                static float lz1;
+                float fc = g_xd_lpf[1];
+                if (fc < 20000.0f) { lz1 += (ex - lz1) * (1.0f - expf(-6.2831853f * (fc > 50.0f ? fc : 50.0f) / 44100.0f)); ex = lz1; }
+                else lz1 = ex;
+                eng += ex;
             }
+            g_gin_pmul = 1.0f;
             eng *= 0.55f;   /* sweeps are recorded near full scale */
+            {   /* MW: both Ginsu voices take SNDCTRL_lowpass(m_GinsuLPFVal) (HybridMotor: the decel mix's
+                   GINSU_LowPassCutoff and the distance filter); a one-pole low pass at that corner */
+                static float lpz;
+                float ml = g_mwc.lpf < g_xd_lpf[0] ? g_mwc.lpf : g_xd_lpf[0];   /* DualGinsu: min(m_GinsuLPFVal, slot 5) */
+                if (e->mwhyb && g_mwc.d && ml < 20000.0f) {
+                    float fc = ml > 50.0f ? ml : 50.0f;
+                    lpz += (eng - lpz) * (1.0f - expf(-6.2831853f * fc / 44100.0f));
+                    eng = lpz;
+                } else lpz = eng;
+            }
 #ifdef OPENUG2_SIM_PRE_H
             {   static FILE *ew; static int ewi = -1;   /* test aid: the engine voice alone, f32 mono 44.1k */
                 if (ewi < 0) { ewi = getenv("OPENUG2_SIM_ENGRAW") != NULL; if (ewi) ew = fopen(getenv("OPENUG2_SIM_ENGRAW"), "wb"); }

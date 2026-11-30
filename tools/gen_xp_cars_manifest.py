@@ -17,6 +17,12 @@ for name, g, src in re.findall(r'\{ "(\w+)",\s*CC_GAME_(MW|CARBON),\s*"(\w+)"', 
 for gm in (1, 2):
     files[gm].add('GLOBAL/GLOBALB.BUN')
 files[1].add('FRONTEND/FrontB.lzc'); files[2].add('FRONTEND/FRONTB1.BUN')
+# each game's own licence plate model and its texture (car_mod.h n2_mod_plate, addcar.c gt_build)
+files[1].add('CARS/PLATES/GEOMETRY.BIN')
+files[2] |= {'CARS/PLATES/GEOMETRY.BIN', 'GLOBAL/InGameA.bun'}
+# the EA mixmaps the add-on cars' sound reads (src/xmix.inc: circuit / drag, circuit / drift)
+files[1] |= {'SOUND/MIXMAPS/MAPOUTPUT.mxb', 'SOUND/MIXMAPS/MAPOUTPUTDRG.mxb'}
+files[2] |= {'SOUND/MIXMAPS/mapoutputcircuit.mxb', 'SOUND/MIXMAPS/mapoutputdrift.mxb'}
 for p in re.findall(r'"((?:mw|carbon)/SOUND/[^"]+\.gin)"', A):
     d, rel = p.split('/', 1); files[gdir[d]].add(rel)
 H = rd('addcar_hyb.h')

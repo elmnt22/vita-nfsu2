@@ -52,6 +52,8 @@ typedef struct {
     float skid[3];          /* SFXCTL_Skid +0x194..: the skid controller's channels 0..1 */
     int   turbo;            /* record +0x224 boost curve not all 0 (0x457b00) */
     int   cartype;          /* car type (GLOBALB car table order) */
+    int   msim;             /* H5: an add-on car on msim: its own engine state below */
+    float mpct, mthr;       /* its rpm on idle..redline (0..1), throttle 0..100 */
 } CarSfxCar;
 
 /* the listener (0x46d7e0): the camera and the player's car, 2D */

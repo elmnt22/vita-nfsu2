@@ -208,8 +208,11 @@ static int convert(const AcCar *c)
    GLOBALB into one small pack per game in UG2's TPK layout (0x7c rows, n2_tpk_decode):
    cache/addcars/_<GAME>_GLOBALTEX.BIN (MW 21 textures 0.5 MB, Carbon 28 0.9 MB). Carbon's rows
    (TPK version 8: 0x59 bytes + name) are UG2's fields 0x10 earlier, same format tags. Left
-   out: the window / defroster / mask slots and the plate (UG2's glass and plate draw them). */
-#define GT_VERSION 1
+   out: the window / defroster / mask slots (UG2's glass draws them). The MW plate (LICENSEPLATE
+   0x4c95c6f8, in BASE_A / KIT00_BODY: MW speed.exe never swaps it, a static GLOBALB texture) is
+   copied: left out it was unresolved and the plate drew black. Each pack also gets
+   LICENSEPLATE for the game's own plate model (CARS/PLATES): MW GLOBALB, Carbon GLOBAL/InGameA.bun. */
+#define GT_VERSION 5
 static unsigned gt_u32(const unsigned char *p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
 static void gt_w32(unsigned char *p, unsigned v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
 static int gt_skip(uint32_t k)
@@ -217,7 +220,6 @@ static int gt_skip(uint32_t k)
     switch (k) {
     case 0x7b220ddfu: case 0x1b0763a0u: case 0xd195be56u: case 0xe7e4ef49u: case 0x4cdebfcau:
     case 0x60f8b13cu: case 0x0ab88f5du: case 0x1b049702u: /* WINDOW_*, REAR_DEFROSTER, WINDOW_MASK */
-    case 0x4c95c6f8u:                                     /* LICENSEPLATE */
         return 1;
     }
     return 0;
@@ -268,11 +270,18 @@ static int gt_build(int game)
         long n = 0; unsigned char *g = read_all(p, &n);
         if (g) { gt_slots(g, 0, n, want, &nw, 512); free(g); }
     }
-    snprintf(p, sizeof p, AC_RAW "/%s/GLOBAL/GLOBALB.BUN", game_dir(game));
-    FILE *f = fopen(p, "rb");
-    if (!f) { printf("addcar: no %s (shared car textures)\n", p); return 0; }
+    if (nw < 512) {   /* the game's own plate model's texture (car_mod.h n2_mod_plate) */
+        int j; for (j = 0; j < nw && want[j] != 0x4c95c6f8u; j++) {}
+        if (j == nw) want[nw++] = 0x4c95c6f8u;
+    }
     static GtTex tx[64]; int nt = 0;
     unsigned char *keep[16]; int nkeep = 0;   /* the TPK chunks textures were taken from */
+    /* GLOBALB; Carbon's LICENSEPLATE is in GLOBAL/InGameA.bun (its GLOBALB has only a 0x135200 reference) */
+    static const char *const k_gfile[2] = { "GLOBALB.BUN", "InGameA.bun" };
+    for (int gf = 0; gf < (game == CC_GAME_CARBON ? 2 : 1); gf++) {
+    snprintf(p, sizeof p, AC_RAW "/%s/GLOBAL/%s", game_dir(game), k_gfile[gf]);
+    FILE *f = fopen(p, "rb");
+    if (!f) { printf("addcar: no %s (shared car textures)\n", p); if (!gf) return 0; continue; }
     unsigned char h[8];
     long pos = 0;
     while (fseek(f, pos, SEEK_SET) == 0 && fread(h, 1, 8, f) == 8) {
@@ -349,6 +358,7 @@ static int gt_build(int game)
         pos = next;
     }
     fclose(f);
+    }
     /* b3300000 { b3310000 { 33310004 rows } b3320000 { 33320002 0x78 filler, pixels 0x80-aligned } } */
     long pxn = 0;
     for (int i = 0; i < nt; i++) {
@@ -934,6 +944,10 @@ int addcar_ee_path(const char *name, int layer, char *out, size_t cap)
 {
     const AcMwHyb *mw = addcar_mwhyb(name);
     if (mw) {
+        if (layer == 1) {   /* the CAR_TRANNY patch (CARSFX_Engine: player cars whose engineaudio sets Tranny) */
+            snprintf(out, cap, "%s/mw/SOUND/ENGINE/CAR_TRANNY.abk", AC_RAW);
+            return 1;
+        }
         if (layer != 0) return 0;
         snprintf(out, cap, "%s/mw/SOUND/ENGINE/CAR_%02u_ENG_MB_EE.abk", AC_RAW, mw->v.carid);
         return 1;

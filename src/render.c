@@ -35,7 +35,10 @@ void hitch_mark(const char *label);   /* world_resident.c frame-span profiler */
    metres, and a road or kerb under the chase camera wrote a depth in front
    of the player's car and hid it (career free roam at the airport lot, on
    GLES drivers that honour mediump in vertex shaders). The car's own shader
-   works in model space and keeps GLSL_HEADER. */
+   (VS_CAR) takes it too: its clip z, a few metres from the camera, came out
+   millimetres off at mediump, and a part a few mm in front of another
+   (the MW Elise plate, 3 mm proud of its recess) lost to it at some
+   distances. vitaGL ignores the qualifier (fp32 either way). */
 #  define GLSL_VS_HEADER "precision highp float;\n"
 #else
 #  define GLSL_HEADER "#version 120\n#define lowp\n#define mediump\n#define highp\n"
@@ -198,7 +201,7 @@ static const char *VS =
     "uniform vec4 uSH0, uSH1, uSH2, uSH3, uSH4, uSH5, uSH6, uSH7, uSH8, uSH9;\n" \
     "uniform vec4 uCDiffMin, uCDiffRange; uniform vec3 uCSpecMin, uCSpecRange, uCPow;\n"
 static const char *VS_CAR =
-    GLSL_HEADER
+    GLSL_VS_HEADER
     "attribute vec3 aPos; attribute vec2 aUV; attribute vec3 aNor; attribute vec4 aColor;\n"
     "uniform mat4 uMVP; uniform mat4 uModel; uniform vec3 uCamPos; uniform float uFlipN;\n"
     CARFX_UNIFORMS

@@ -41,8 +41,8 @@ static float fmaxf_(float a, float b) { return a > b ? a : b; }
 static float fminf_(float a, float b) { return a < b ? a : b; }
 static float Clamp(float a, float mn, float mx) { return fmaxf_(mn, fminf_(a, mx)); }  /* UMath::Clamp */
 static float Ramp(float a, float mn, float mx) {                                        /* UMath::Ramp */
-    float range = mx - mn;
-    return range > EPS ? Clamp((a - mn) / range, 0.0f, 1.0f) : 0.0f;
+    double range = (double)mx - (double)mn;     /* x87 as MW 0x401ae0: the range stays in a register */
+    return range > (double)EPS ? Clamp((float)(((double)a - (double)mn) / range), 0.0f, 1.0f) : 0.0f;
 }
 static float Limit(float a, float l) {                                                 /* UMath::Limit */
     if (a * l <= 0.0f) return a; /* MW: opposite signs (or zero): unchanged */
@@ -123,11 +123,11 @@ static unsigned short bATan(float x, float y) {
     if (x < 0.0f) { quad = 1; x = -x; }
     if (y < 0.0f) { quad ^= 3; y = -y; }
     if (x > y) {
-        int i = (int)((y / x) * 65536.0f);
+        int i = (int)(((double)y / (double)x) * 65536.0);   /* x87: ratio kept in a register (MW 0x45df17) */
         const unsigned short *t = &bFastATanTable[i >> 8];
         a = (unsigned short)(t[0] + (((t[1] - t[0]) * (i & 0xff)) >> 8));
     } else if (y > x) {
-        int i = (int)((x / y) * 65536.0f);
+        int i = (int)(((double)x / (double)y) * 65536.0);
         const unsigned short *t = &bFastATanTable[i >> 8];
         a = (unsigned short)(16384 - (t[0] + (((t[1] - t[0]) * (i & 0xff)) >> 8)));
     } else if (y == 0.0f) {
@@ -484,25 +484,25 @@ float msim_induction_boost(const MsimEngineSpec *e, const MsimInductionSpec *ind
     if (high > 0.0f || low > 0.0f) {
         if (rpm >= spool_rpm) {
             float r = Ramp(rpm, spool_rpm, rpm_max);
-            ib = r * high + (1.0f - r) * low;
-            if (psi) *psi = spool * ind->psi * Ramp(ib, 0.0f, fmaxf_(high, low));
+            ib = (float)((1.0 - (double)r) * low + (double)r * high);          /* MW 0x66bdd7 */
+            if (psi) *psi = (float)((double)Ramp(ib, 0.0f, fmaxf_(high, low)) * ind->psi * spool);
         } else if (drag < 0.0f) {
             float r = Ramp(rpm, rpm_min, spool_rpm);
             ib = r * drag;
-            if (psi) *psi = r * -ind->psi * Ramp(-ib, 0.0f, fmaxf_(high, low));
+            if (psi) *psi = (float)-((double)Ramp(-ib, 0.0f, fmaxf_(high, low)) * ind->psi * r);   /* MW 0x66beb6 */
         }
     }
     return ib * spool;
 }
 /* Sim/UTil.h UTIL_InterprolateIndex */
 static unsigned interp_index(int last, float v, float mn, float mx, float *ratio) {
-    unsigned idx;
-    *ratio = (float)last * (v - mn) / (mx - mn);
-    idx = (unsigned)*ratio;
-    *ratio -= (float)idx;
+    /* x87 as MW 0x673043: the scaled position stays in a register, only the fraction is stored */
+    double x = ((double)v - (double)mn) / ((double)mx - (double)mn) * (double)last;
+    unsigned idx = (unsigned)x;
+    *ratio = (float)(x - (double)idx);
     return idx;
 }
-float msim_engine_torque_ftlb(const MsimEngineSpec *e, float rpm) {   /* Physics::Info::Torque */
+static double engine_torque_ftlb_x87(const MsimEngineSpec *e, float rpm) {   /* MW 0x672fe0, unrounded result */
     float mn = e->idle, mx = e->max_rpm;
     unsigned n = (unsigned)e->n_torque;
     rpm = Clamp(rpm, e->idle, e->red_line);
@@ -510,9 +510,12 @@ float msim_engine_torque_ftlb(const MsimEngineSpec *e, float rpm) {   /* Physics
         float ratio; unsigned idx = interp_index((int)n - 1, rpm, mn, mx, &ratio);
         float p = at(e->torque, e->n_torque, (int)idx);
         unsigned i2 = (n - 1) < idx + 1 ? (n - 1) : idx + 1;
-        return Lerp(p, at(e->torque, e->n_torque, (int)i2), ratio);
+        return ((double)at(e->torque, e->n_torque, (int)i2) - (double)p) * (double)ratio + (double)p;
     }
-    return 0.0f;
+    return 0.0;
+}
+float msim_engine_torque_ftlb(const MsimEngineSpec *e, float rpm) {   /* Physics::Info::Torque */
+    return (float)engine_torque_ftlb_x87(e, rpm);
 }
 float msim_wheel_diameter(const MsimTireSpec *t, int front) {
     int axle = front ? 0 : 1;
@@ -592,20 +595,28 @@ typedef struct {
 #define STYLE_DRAG 1
 
 static float chassis_ride_height(const MsimCar *c, int idx) { return INCH2METERS(c->s.chassis.ride_height[idx / 2]); }
-static float chassis_max_slip(const State *s) {
+/* game 0 = MW SuspensionRacer::OnTaskSimulate inline / Chassis::Compute*Scale (SPEED.EXE);
+ * game 1 = Carbon (NFSC.exe OnTaskSimulate 0x703bc7, ComputeLateralGripScale 0x6de890, ComputeTractionScale 0x6de920) */
+static float chassis_max_slip(const State *s, int game) {
     float r = Ramp(s->speed, 10.0f, 71.0f) + 0.5f;
-    if (s->gear == G_REVERSE) r = 71.0f;
+    if (s->gear == G_REVERSE) r = game == 1 ? 1.5f : 71.0f;
     return r;
 }
 static const float TractionVsSpeed[10] = {0.909f, 1.045f, 1.09f, 1.09f, 1.09f, 1.09f, 1.09f, 1.045f, 1.0f, 1.0f};
 static const float GripVsSpeed[10] = {0.833f, 0.958f, 1.008f, 1.0167f, 1.033f, 1.033f, 1.033f, 1.0167f, 1.0f, 1.0f};
-static float chassis_grip_scale(const State *s) {
+static float chassis_grip_scale(const State *s, int game) {
+    if (game == 1) {
+        /* NFSC returns (table * 1.2 + IsDrafting) converted to bool (fucompp with 0 -> 1.0 / 0.0);
+         * the table is > 0 everywhere, so the grip boost is exactly 1.0 */
+        float g = msim_table(GripVsSpeed, 10, 0.0f, 1.0f, Ramp(s->speed, 0.0f, MPH2MPS(85.0f))) * 1.2f;
+        return g != 0.0f ? 1.0f : 0.0f;
+    }
     if (s->driver_style == STYLE_DRAG) return 3.0f;
     return msim_table(GripVsSpeed, 10, 0.0f, 1.0f, Ramp(s->speed, 0.0f, MPH2MPS(85.0f))) * 1.2f;
 }
-static float chassis_traction_scale(const State *s) {
+static float chassis_traction_scale(const State *s, int game) {
     float r;
-    if (s->driver_style == STYLE_DRAG) r = 1.1f;
+    if (s->driver_style == STYLE_DRAG && game != 1) r = 1.1f;   /* Carbon: no drag branch */
     else r = msim_table(TractionVsSpeed, 10, 0.0f, 1.0f, Ramp(s->speed, 0.0f, MPH2MPS(85.0f))) * 1.1f;
     if (s->gear == G_REVERSE) r = 2.0f;
     return r;
@@ -752,6 +763,18 @@ static void chassis_aero(MsimCar *c, const State *s, float drag_pct, float aero_
 }
 static const Pt JumpStabilization[3] = {{0.0f, 0.0f}, {0.4f, 0.15f}, {2.0f, 5.0f}};
 static void unitcross(v3 r, const v3 a, const v3 b) { vcross(r, a, b); vunit(r, r); }
+/* retail x87 (53-bit precision) variants: products / sums kept in registers, one float rounding at the store */
+static void vcross_x87(v3 r, const v3 a, const v3 b) {
+    float x = (float)((double)a[1] * b[2] - (double)a[2] * b[1]), y = (float)((double)a[2] * b[0] - (double)a[0] * b[2]);
+    float z = (float)((double)a[0] * b[1] - (double)a[1] * b[0]);
+    r[0] = x; r[1] = y; r[2] = z;
+}
+static void vunit_x87(v3 r, const v3 a) {   /* MW 0x40fe20: lensq to float, 1/sqrt kept in a register, 1e-6 guard */
+    float l = (float)(((double)a[0] * a[0] + (double)a[1] * a[1]) + (double)a[2] * a[2]);
+    double k = 0.0;
+    if (l > 1e-6f) { double q = sqrt((double)l); if (q != 0.0) k = 1.0 / q; }
+    r[0] = (float)(k * a[0]); r[1] = (float)(k * a[1]); r[2] = (float)(k * a[2]);
+}
 static int rb_in_ground_contact(const MsimCar *c) { return c->num_on_ground > 0 || c->levers_in_contact != 0; }
 static void chassis_jump_stabilizer(MsimCar *c, const State *s) {
     int n = c->num_on_ground, resolve = 0;
@@ -866,12 +889,15 @@ static const float SteeringRangeData[10] = {40.0f, 20.0f, 10.0f, 5.5f, 4.5f, 3.2
 static const float SteeringSpeedData[10] = {1.0f, 1.0f, 1.0f, 0.56f, 0.5f, 0.35f, 0.3f, 0.3f, 0.3f, 0.3f};
 static const float SteeringInputSpeedData[6] = {1.0f, 1.05f, 1.1f, 1.5f, 2.2f, 3.1f};
 static const float SteeringInputData[6] = {1.0f, 1.05f, 1.1f, 1.2f, 1.3f, 1.4f};
+/* SteeringRangeCoeff: SPEED.EXE table 0x8f8f58 / NFSC 0xa63a18 (CalculateMaxSteering, |input average|);
+ * differs from SteeringInputData (0x8f8f94 / 0xa63a54, CalculateSteeringSpeed) */
+static const float SteeringRangeCoeffData[6] = {1.0f, 1.0f, 1.1f, 1.2f, 1.25f, 1.35f};
 static const float SteerRemap1[21] = {-1.0f,  -0.712f, -0.453f, -0.303f, -0.216f, -0.148f, -0.116f, -0.08f, -0.061f, -0.034f, 0.0f,
                                       0.034f, 0.061f,  0.08f,   0.116f,  0.148f,  0.216f,  0.303f,  0.453f, 0.712f,  1.0f};
 static const Pt PostCollisionSteerReduction[4] = {{0.0f, 0.2f}, {0.2f, 0.5f}, {0.5f, 0.7f}, {0.7f, 1.0f}};
 #define STEER_RANGE(v) msim_table(SteeringRangeData, 10, 0.0f, 160.0f, (v))
 #define STEER_SPEED(v) msim_table(SteeringSpeedData, 10, 0.0f, 160.0f, (v))
-#define STEER_RANGE_COEFF(v) msim_table(SteeringInputData, 6, 0.0f, 1.0f, (v))
+#define STEER_RANGE_COEFF(v) msim_table(SteeringRangeCoeffData, 6, 0.0f, 1.0f, (v))
 #define STEER_INPUT_COEFF(v) msim_table(SteeringInputData, 6, 0.0f, 1.0f, (v))
 #define STEER_INPUT_SPEED_COEFF(v) msim_table(SteeringInputSpeedData, 6, 0.0f, 10.0f, (v))
 
@@ -950,7 +976,8 @@ static float susp_human_steering(MsimCar *c, const State *s) {      /* DoHumanSt
 }
 static float susp_ai_steering(MsimCar *c, const State *s) {
     c->steer.maximum = ABSOLUTE_MAX_STEERING;
-    if (s->driver_style != STYLE_DRAG) c->steer.maximum = c->s.tires.steering * ABSOLUTE_MAX_STEERING;
+    /* Carbon DoSteering 0x6ef820: STEERING * 45 regardless of driver style */
+    if (s->driver_style != STYLE_DRAG || c->s.game == 1) c->steer.maximum = c->s.tires.steering * ABSOLUTE_MAX_STEERING;
     return DEG2ANGLE(c->steer.maximum * s->steer_input);
 }
 static void rb_set_angular_velocity(MsimCar *c, const v3 w) { vcpy(c->ang_vel, w); }
@@ -1009,7 +1036,8 @@ static void burnout_update(MsimCar *c, float dT, float speedmph, float max_slip,
         if (max_slip > 0.5f) {
             float coeff = tgraph_value(BurnoutFriction, 6, max_slip);
             float cut;
-            c->burnout_traction = coeff / 1.4f;
+            /* NFSC Burnout (6ef990): coeff * 0.7142857f (9e5954); MW: coeff / 1.4f */
+            c->burnout_traction = c->s.game == 1 ? coeff * 0.71428573f : coeff / 1.4f;
             cut = 1.5f - coeff;
             c->burnout_state = (int)(6 * cut + (float)(wheel & 1));
             c->burnout_time = 2.0f;
@@ -1052,8 +1080,85 @@ static const Pt DriftStabilizer[7] = {{0.0f, 0.0f},        {0.2617994f, 0.1f},  
                                       {1.0471976f, 0.95f}, {1.5533431f, 1.15f}, {1.5707964f, 0.0f}};
 static const float DriftRearFriction[10] = {1.1f, 0.95f, 0.87f, 0.77f, 0.67f, 0.6f, 0.51f, 0.43f, 0.37f, 0.34f};
 static void rb_resolve_torque(MsimCar *c, const v3 t);
+/* NFSC SuspensionRacer::DoDrifting (6f8fa0), normal (race) mode.  The drift-event mode (driver style 2 in
+ * game mode 0xc) and the a9e65b / aaa27c switches (.bss, never written) are not reachable from OpenUG2.
+ * Deltas from MW: reset only while staging; entry speed / entered flag (+0x1a4 / +0x1a8); the drift ramp
+ * (+0x1b4, tires +0x7c per second while steering into the slide); DRIFT_YAW_CONTROL torque indexed by
+ * count * |slip| (revolutions); stabiliser + yaw-control torque resolved once (RB vtbl+0x94); rear drift
+ * friction table a63a90 over 0..2 at (|yaw| + |yaw rate| * drift) * 0.5 + 4 * |steer into slide|. */
+/* x87 thresholds: 30 * 0.44703f and 12 * 0.00277778f (NFSC 9c2480 = 0x3b360b6a) are formed in extended
+ * precision before the compare; double holds both products exactly */
+#define C_DRIFT_SPEED (30.0 * (double)0.44703001f)
+#define C_DRIFT_ANGLE (12.0 * (double)0.0027777799f)
+static void susp_drifting_carbon(MsimCar *c, const State *s) {
+    float change = 0.0f, yaw, av, steer, dv, cs, rear;
+    v3 tq = {0.0f, 0.0f, 0.0f};
+    int into;
+    if (c->drift_state && (s->flags & 1)) { drift_reset(c); return; }
+    switch (c->drift_state) {
+    case D_OUT: case D_EXIT: change = -2.0f; break;
+    case D_ENTER: case D_IN: change = 8.0f; break;
+    default: break;
+    }
+    c->drift_value = change * s->time + c->drift_value;
+    if (!(c->drift_value <= 0.0f)) {
+        if (c->drift_value >= 1.0f) {
+            c->drift_state = D_IN; c->drift_value = 1.0f;
+            if (c->drift_entered != 1) { c->drift_entered = 1; c->drift_entry_speed = s->speed; }
+        }
+    } else {
+        c->drift_state = D_OUT; c->drift_value = 0.0f; c->drift_entered = 0; c->drift_entry_speed = 0.0f;
+    }
+    if (c->drift_state < D_IN) {
+        if ((double)s->speed > C_DRIFT_SPEED && (s->ebrake_input > 0.5f || C_DRIFT_ANGLE < (double)Abs(s->slipangle)))
+            c->drift_state = D_ENTER;
+    } else {
+        float avg = c->steer.input_average.avg;
+        if (s->local_angular_vel[1] * s->slipangle < 0.0f && Abs(s->slipangle) <= 0.25f && (double)s->speed > C_DRIFT_SPEED &&
+            avg * s->slipangle <= 0.0f && C_DRIFT_ANGLE < (double)Abs(s->slipangle)) {
+            c->drift_state = D_IN;
+        } else if ((double)s->slipangle * s->steer_input * s->gas_input > C_DRIFT_ANGLE && (double)s->speed > C_DRIFT_SPEED) {
+            c->drift_state = D_IN;
+        } else if (C_DRIFT_ANGLE < (double)Abs(s->slipangle) * s->gas_input) {
+            c->drift_state = D_ENTER;
+        } else {
+            c->drift_state = D_EXIT;
+        }
+    }
+    if (c->drift_value <= 0.0f) { c->drift_ramp = 0.0f; return; }
+    av = s->local_angular_vel[1];
+    yaw = s->slipangle * TWO_PI_F;
+    steer = s->steer_input;
+    if (steer * yaw <= 0.0f) {
+        into = 0; c->drift_ramp = 0.0f;
+    } else {
+        into = 1;
+        if (!(c->drift_ramp < 1.0f)) c->drift_ramp = 1.0f;
+        else c->drift_ramp = c->s.tires.drift_ramp_rate * s->time + c->drift_ramp;
+    }
+    dv = c->drift_value;
+    if (av * yaw < 0.0f && c->num_on_ground > 1) {
+        float m = -(tgraph_value(DriftStabilizer, 7, Abs(yaw)) * s->inertia[1] * dv * av * 4.0f);
+        vscale(tq, ST_UP(s), m);
+    }
+    {
+        unsigned n = (unsigned)c->s.tires.n_drift_yaw_control;
+        unsigned idx = (unsigned)((double)n * (double)Abs(s->slipangle));   /* x87: fild n * |slip|, ftol */
+        float v = idx < n ? c->s.tires.drift_yaw_control[idx] : 0.0f;
+        float m = (v * s->inertia[1] * dv * steer) / ((1.0f - c->drift_ramp) * 1.0f + c->drift_ramp);
+        if (s->gear != G_REVERSE && (Abs(s->speed) > 30.0f || s->gas_input > 1e-6f)) {
+            v3 y; vscale(y, ST_UP(s), m); vadd(tq, y, tq);
+        }
+    }
+    rb_resolve_torque(c, tq);
+    cs = into ? Abs(steer) : 0.0f;
+    rear = msim_table(DriftRearFriction, 10, 0.0f, 2.0f, cs * 4.0f + (Abs(av) * dv + Abs(yaw)) * 0.5f);
+    c->tire[2].drift_friction = rear;
+    c->tire[3].drift_friction = rear;
+}
 static void susp_drifting(MsimCar *c, const State *s) {
     float change = 0.0f;
+    if (c->s.game == 1) { susp_drifting_carbon(c, s); return; }
     if (c->drift_state && ((s->flags & 1) || s->driver_style == STYLE_DRAG)) { drift_reset(c); return; }
     switch (c->drift_state) {
     case D_IN: case D_ENTER: change = 8.0f; break;
@@ -1117,7 +1222,7 @@ static void susp_tune_wheel_params(MsimCar *c, const State *s) {
     brake_biased[0] = s->brake_input; brake_biased[1] = s->brake_input;
     yawcontrol *= (1.0f - c->drift_value);
     limit = susp_yaw_control_limit(c, s->speed);
-    if (s->driver_style == STYLE_DRAG) limit = 0.1f;
+    if (s->driver_style == STYLE_DRAG && c->s.game != 1) limit = 0.1f;   /* NFSC 6f9e20: no drag limit */
     else if (c->is_player && !c->handling_setting) limit += 2.5f;
     for (i = 0; i < 4; ++i) {
         MsimTire *tr = &c->tire[i];
@@ -1141,7 +1246,7 @@ static void susp_tune_wheel_params(MsimCar *c, const State *s) {
         tr->traction_boost *= s->nos_boost * s->shift_boost;
         if (tr->slip > max_slip) { max_slip = tr->slip; max_slip_wheel = i; }
     }
-    if (s->driver_style != STYLE_DRAG && s->gear == G_FIRST && s->gas_input >= 1.0f)
+    if ((s->driver_style != STYLE_DRAG || c->s.game == 1) && s->gear == G_FIRST && s->gas_input >= 1.0f)
         burnout_update(c, s->time, MPS2MPH(s->local_vel[2]), max_slip, max_slip_wheel, s->slipangle);
     else
         burnout_reset(c);
@@ -1268,63 +1373,77 @@ static void susp_wheel_forces(MsimCar *c, State *s) {
         rh[i] = INCH2METERS(ch->ride_height[i] + 0.0f);
         prog[i] = ch->spring_progression[i];
     }
-    sway[0] = (c->tire[0].compression - c->tire[1].compression) * sway_k[0];
+    /* Sway, contact and spring/damper maths follow the retail x87 rounding (53-bit precision, MW 0x6aa1ee..
+     * 0x6aaac5): values stay in registers and are rounded to float only where the exe stores them. */
+    sway[0] = (float)(((double)c->tire[0].compression - (double)c->tire[1].compression) *
+                      ((double)ch->swaybar_stiffness[0] * (double)175.1268f));
     sway[1] = -sway[0];
-    sway[2] = (c->tire[2].compression - c->tire[3].compression) * sway_k[1];
+    sway[2] = (float)(((double)c->tire[2].compression - (double)c->tire[3].compression) * (double)sway_k[1]);
     sway[3] = -sway[2];
     vcpy(normals[0], steerL); vcpy(normals[1], steerR); vcpy(normals[2], vFwd); vcpy(normals[3], vFwd);
     for (i = 0; i < 4; ++i) {
         int axle = (int)i / 2;
         MsimTire *w = &c->tire[i];
         v3 gn, fn, lat;
-        float pen, upness, oldC, newC, maxC;
+        float pen, upf, oldC, newC, maxC;
+        double upr, upness, nc;
         wheel_update_position(c, w, s->angular_vel, s->linear_vel, s->matrix, s->world_cog, s->time, w->radius, s->dimension[1] * 2.0f);
         vset(gn, w->normal[0], w->normal[1], w->normal[2]);
         vcpy(fn, normals[i]);
-        unitcross(lat, gn, fn);
+        vcross(lat, gn, fn); vunit_x87(lat, lat);
         pen = w->normal[3];
-        upness = Clamp(vdot(gn, vUp), 0.0f, 1.0f);
+        upr = ((double)gn[1] * vUp[1] + (double)gn[2] * vUp[2]) + (double)gn[0] * vUp[0];
+        upf = (float)upr;
+        upness = upr >= 1.0 ? 1.0 : (upf >= 0.0f ? (double)upf : 0.0);
         oldC = w->compression;
-        newC = rh[axle] * upness + pen;
+        nc = upness * rh[axle] + pen;
         maxC = travel[axle];
-        if (w->compression == 0.0f) maxDelta = fmaxf_(maxDelta, newC - maxC);
-        newC = fmaxf_(newC, 0.0f);
-        if (newC > maxC) {
-            float delta = newC - maxC;
-            maxDelta = fmaxf_(maxDelta, delta);
+        if (w->compression == 0.0f) { double d = nc - maxC; maxDelta = (float)((double)maxDelta > d ? (double)maxDelta : d); }
+        if (!(nc > 0.0)) nc = 0.0;
+        newC = (float)nc;
+        if (nc > maxC) {
+            double d = nc - maxC;
+            maxDelta = (float)((double)maxDelta > d ? (double)maxDelta : d);
             newC = maxC;
             w->bottom_out_time = time;
         }
-        if (newC > 0.0f && upness > 0.2f) {   /* VehicleSystem::ENABLE_ROLL_STOPS_THRESHOLD */
-            float diff = newC - oldC, rise = diff / dT, spring, damp, sf, d2, load, xs, zs, tf, maxtr;
-            v3 vf, cc, df, lf, f;
+        if (newC > 0.0f && upness > (double)0.2f) {   /* VehicleSystem::ENABLE_ROLL_STOPS_THRESHOLD */
+            float inv = (float)(1.0 / (double)dT), risef, spring, load, xs, zs, tf;
+            double rise, damp, sf, d2, maxtr, cl;
+            v3 vf, c1, cc, df, lf, f;
             ++wheels;
-            spring = (newC * spring_k[axle]) * (newC * prog[axle] + 1.0f);
+            rise = ((double)newC - (double)oldC) * (double)inv;
+            risef = (float)rise;
+            spring = (float)((((double)newC * prog[axle] + 1.0) * (double)spring_k[axle]) * (double)newC);
             if (valving[axle] > EPS && digression[axle] < 1.0f) {
-                float ar = Abs(rise), v = valving[axle];
-                if (ar > v) {
-                    float dg = v * powf(ar / v, digression[axle]);
-                    rise = (rise > 0.0f) ? dg : -dg;
+                double ar = rise < 0.0 ? -rise : rise; float arf = (float)ar, v = valving[axle];
+                if (ar > (double)v) {
+                    double dg = pow((double)arf / (double)v, (double)digression[axle]) * (double)v;
+                    rise = risef > 0.0f ? dg : -dg;
                 }
             }
-            damp = rise > 0.0f ? rise * shock[axle] : rise * ext[axle];
-            if (damp > ch->shock_blowout * 9.81f * mass) damp = 0.0f;
-            sf = damp + spring + sway[i];
-            sf = fmaxf_(sf, 0.0f);
-            vscale(vf, vUp, sf);
-            vcross(cc, fn, gn);
-            vcross(cc, cc, fn);
-            d2 = vdot(cc, gn) * 4.0f - 3.0f;
-            load = fmaxf_(d2, 0.3f) * sf;
-            xs = vdot(w->velocity, lat);
-            zs = vdot(w->velocity, fn);
+            damp = rise > 0.0 ? rise * (double)shock[axle] : rise * (double)ext[axle];
+            if (damp > ((double)mass * (double)ch->shock_blowout) * (double)9.81f) damp = 0.0;
+            sf = (damp + (double)sway[i]) + (double)spring;
+            if (!(sf > 0.0)) sf = 0.0;
+            vf[0] = (float)((double)vUp[0] * sf); vf[1] = (float)((double)vUp[1] * sf); vf[2] = (float)((double)vUp[2] * sf);
+            vcross(c1, fn, gn);
+            vcross_x87(cc, c1, fn);
+            d2 = (((double)cc[2] * gn[2] + (double)cc[1] * gn[1]) + (double)cc[0] * gn[0]) * 4.0 - 3.0;
+            if (!(d2 > (double)0.3f)) d2 = (double)0.3f;
+            load = (float)(sf * d2);
+            xs = (float)(((double)lat[1] * w->velocity[1] + (double)lat[0] * w->velocity[0]) + (double)lat[2] * w->velocity[2]);
+            zs = (float)(((double)fn[2] * w->velocity[2] + (double)fn[0] * w->velocity[0]) + (double)fn[1] * w->velocity[1]);
             tf = tire_update_loaded(w, &c->s.tires, &c->s.brakes, xs, zs, s->speed, load, s->time, carbon, launch_cut);
-            maxtr = Abs(xs / dT * (0.25f * mass));
-            vscale(lf, lat, Clamp(tf, -maxtr, maxtr));
-            unitcross(df, lat, gn);
-            vscale(df, df, w->longitude_force);
-            vadd(f, lf, df);
-            vadd(f, f, vf);
+            maxtr = ((double)inv * (double)xs) * ((double)mass * 0.25);
+            if (maxtr < 0.0) maxtr = -maxtr;
+            cl = (double)tf >= maxtr ? maxtr : (double)tf;
+            if (cl < (double)(float)-maxtr) cl = (double)(float)-maxtr;
+            lf[0] = (float)((double)lat[0] * cl); lf[1] = (float)((double)lat[1] * cl); lf[2] = (float)((double)lat[2] * cl);
+            vcross_x87(df, lat, gn); vunit_x87(df, df);
+            f[0] = (float)(((double)df[0] * w->longitude_force + (double)lf[0]) + (double)vf[0]);
+            f[1] = (float)(((double)lf[1] + (double)(float)((double)df[1] * w->longitude_force)) + (double)vf[1]);
+            f[2] = (float)((double)(float)((double)lf[2] + (double)(float)((double)df[2] * w->longitude_force)) + (double)vf[2]);
             vcpy(w->force, f);
             resolve = 1;
         } else {
@@ -1338,30 +1457,52 @@ static void susp_wheel_forces(MsimCar *c, State *s) {
     if (resolve) {
         v3 tt = {0, 0, 0}, tf = {0, 0, 0};
         for (i = 0; i < 4; ++i) {
+            /* Rounding follows the retail x87 code (53-bit precision, MW 0x6aabd0): the contact point and
+             * the arm x force products are evaluated in registers and rounded to float only where the exe
+             * stores them.  Positions are hundreds of metres from the origin, so one float rounding of
+             * the point moves the pitch / yaw torque by ~1 Nm per wheel. */
             MsimTire *w = &c->tire[i];
-            v3 p, r, tq;
-            vcpy(p, w->local_arm);
-            p[1] += w->compression;
-            p[1] -= rh[i / 2u];
-            vrot(p, p, s->matrix); vadd(p, p, ST_POS(s));
-            vcpy(w->position, p);
-            vsub(r, p, s->world_cog);
-            vsub(r, r, ST_POS(s));
-            vcross(tq, r, w->force);
+            const float (*m)[4] = (const float (*)[4])s->matrix;
+            double fx = w->force[0], fy = w->force[1], fz = w->force[2];
+            float lx = w->local_arm[0], lz = w->local_arm[2], ly, rx, rzc;
+            double ry, rz;
+            ly = (float)(((double)w->local_arm[1] + (double)w->compression) - (double)rh[i / 2u]);
+            w->position[0] = (float)((((double)lz * m[2][0] + (double)ly * m[1][0]) + (double)lx * m[0][0]) + (double)m[3][0]);
+            w->position[1] = (float)((((double)ly * m[1][1] + (double)lz * m[2][1]) + (double)lx * m[0][1]) + (double)m[3][1]);
+            w->position[2] = (float)((((double)lz * m[2][2] + (double)ly * m[1][2]) + (double)lx * m[0][2]) + (double)m[3][2]);
+            rzc = (float)((double)w->position[2] - (double)s->world_cog[2]);
+            rx = (float)(((double)w->position[0] - (double)s->world_cog[0]) - (double)m[3][0]);
+            ry = ((double)w->position[1] - (double)s->world_cog[1]) - (double)m[3][1];
+            rz = (double)rzc - (double)m[3][2];
+            tt[0] += (float)(ry * fz - rz * fy);
+            tt[1] += (float)(rz * fx - (double)rx * fz);
+            tt[2] += (float)((double)rx * fy - ry * fx);
             vadd(tf, tf, w->force);
-            vadd(tt, tt, tq);
         }
         if (!carbon) {
-            float yaw = vdot(ST_UP(s), tt);
-            float counter = yaw * c->s.tires.yaw_speed;
-            if (s->driver_style == STYLE_DRAG) counter *= 1.6f;
-            vscaleadd(tt, ST_UP(s), counter - yaw, tt);
-        } else {   /* Carbon NFSC 0x6fa390: per-axis damping, no drag 1.6 */
-            float p = vdot(tt, ST_RIGHT(s)), y = vdot(tt, ST_UP(s)), r = vdot(tt, ST_FWD(s));
-            float kp = p <= 0.0f ? ch->squat_speed : ch->dive_speed;
-            vscaleadd(tt, ST_RIGHT(s), p * kp - p, tt);
-            vscaleadd(tt, ST_UP(s), y * c->s.tires.yaw_speed - y, tt);
-            vscaleadd(tt, ST_FWD(s), r * ch->roll_speed - r, tt);
+            /* MW 0x6aad9a: yaw and the damping delta stay in registers */
+            double yaw = ((double)tt[2] * ST_UP(s)[2] + (double)tt[1] * ST_UP(s)[1]) + (double)tt[0] * ST_UP(s)[0];
+            double counter = yaw * c->s.tires.yaw_speed, d;
+            if (s->driver_style == STYLE_DRAG) counter *= (double)1.6f;
+            d = counter - yaw;
+            tt[0] = (float)(d * ST_UP(s)[0] + tt[0]);
+            tt[1] = (float)(d * ST_UP(s)[1] + tt[1]);
+            tt[2] = (float)(d * ST_UP(s)[2] + tt[2]);
+        } else {   /* Carbon NFSC 0x6fb131: per-axis damping, no drag 1.6; x87 register use of the exe */
+            const float *R = ST_RIGHT(s), *U = ST_UP(s), *Fw = ST_FWD(s);
+            double pd = ((double)tt[2] * R[2] + (double)tt[1] * R[1]) + (double)tt[0] * R[0];
+            float p = (float)pd;
+            double pk = (double)p * (pd <= 0.0 ? ch->squat_speed : ch->dive_speed);
+            double yd = ((double)tt[2] * U[2] + (double)tt[1] * U[1]) + (double)tt[0] * U[0];
+            double rd = ((double)tt[2] * Fw[2] + (double)tt[1] * Fw[1]) + (double)tt[0] * Fw[0];
+            float rf = (float)rd, rr = (float)(rd * ch->roll_speed), dpf;
+            double dp = pk - (double)p, dy = yd * c->s.tires.yaw_speed - yd, t0, dr;
+            tt[0] = (float)(dp * R[0] + tt[0]); tt[1] = (float)(dp * R[1] + tt[1]); tt[2] = (float)(dp * R[2] + tt[2]);
+            t0 = dy * U[0] + tt[0];
+            tt[1] = (float)(dy * U[1] + tt[1]); tt[2] = (float)(dy * U[2] + tt[2]);
+            dr = (double)rr - (double)rf; dpf = (float)dr;
+            tt[0] = (float)(dr * Fw[0] + t0);
+            tt[1] = (float)((double)dpf * Fw[1] + tt[1]); tt[2] = (float)((double)dpf * Fw[2] + tt[2]);
         }
         rb_resolve(c, tf, tt);
     }
@@ -1385,12 +1526,13 @@ static void susp_simulate(MsimCar *c, float dT) {
     chassis_compute_state(c, dT, &st);
     c->steer.collision_timer = fmaxf_(c->steer.collision_timer - st.time, 0.0f);
     c->game_breaker = 0.0f;   /* IPlayer::InGameBreaker: speedbreaker not modelled (always off) */
-    max_slip = chassis_max_slip(&st);
-    grip = chassis_grip_scale(&st);
-    traction = chassis_traction_scale(&st);
+    max_slip = chassis_max_slip(&st, c->s.game);
+    grip = chassis_grip_scale(&st, c->s.game);
+    traction = chassis_traction_scale(&st, c->s.game);
     /* perfect launch: drag-race only (0) */
     for (i = 0; i < 4; ++i) tire_begin_frame(&c->tire[i], max_slip, grip, traction, Lerp(0.15f, 1.0f, c->game_breaker));
-    chassis_aero(c, &st, 1.0f - c->game_breaker * 0.75f, st.driver_style == STYLE_DRAG ? 1.5f : 1.0f, c->tire[0].local_arm[2], c->tire[2].local_arm[2]);
+    chassis_aero(c, &st, 1.0f - c->game_breaker * 0.75f, st.driver_style == STYLE_DRAG && c->s.game != 1 ? 1.5f : 1.0f,  /* NFSC 703a70: aero 1.0 */
+                 c->tire[0].local_arm[2], c->tire[2].local_arm[2]);
     susp_drive_forces(c, &st);
     susp_wheel_forces(c, &st);
     for (i = 0; i < 4; ++i) wheel_update_time(&c->tire[i], dT);
@@ -1586,12 +1728,13 @@ static float eng_ratio_change(const MsimCar *c, int from, int to) {
     return (r1 > 0.0f && r2 > EPS) ? r1 / r2 : 0.0f;
 }
 static float eng_torque_nm(const MsimCar *c, float rpm) {      /* GetEngineTorque */
-    float r = FTLB2NM(msim_engine_torque_ftlb(&c->s.engine, rpm));
-    r *= 1.0f + c->induction_boost;
+    /* MW 0x691d40: torque * 1.3558 * (1 + boost) in registers, stored once, then * NOS */
+    float r = (float)(((double)c->induction_boost + 1.0) * (engine_torque_ftlb_x87(&c->s.engine, rpm) * (double)FTLB2NM(1.0f)));
     r *= c->nos_boost;
     return r;
 }
-static float eng_braking_torque(const MsimCar *c, float et, float rpm) {
+static double eng_braking_torque(const MsimCar *c, float et, float rpm) {
+    /* MW 0x6a0910: the load is stored as float, the result -(et * load) stays in a register */
     const MsimEngineSpec *e = &c->s.engine;
     unsigned n = (unsigned)e->n_engine_braking;
     if (n > 1) {
@@ -1599,10 +1742,10 @@ static float eng_braking_torque(const MsimCar *c, float et, float rpm) {
         float base = at(e->engine_braking, e->n_engine_braking, (int)idx);
         unsigned i2 = (n - 1) < idx + 1 ? (n - 1) : idx + 1;
         float step = at(e->engine_braking, e->n_engine_braking, (int)i2);
-        float load = base + (step - base) * ratio;
-        return -et * Clamp(load, 0.0f, 1.0f);
+        float load = (float)(((double)step - (double)base) * ratio + base);
+        return -((double)Clamp(load, 0.0f, 1.0f) * et);
     }
-    return -et * at(e->engine_braking, e->n_engine_braking, 0);
+    return -((double)et * at(e->engine_braking, e->n_engine_braking, 0));
 }
 static float eng_shift_point(const MsimCar *c, int from, int to) {
     if (from <= G_REVERSE) return 0.0f;
@@ -1761,17 +1904,24 @@ static void eng_auto_shift(MsimCar *c) {
     default: break;
     }
 }
-static float eng_diff_av(const MsimCar *c, int locked) {      /* GetDifferentialAngularVelocity */
+static double susp_wheel_av_x87(const MsimCar *c, int i) {     /* the slipping case stays in a register */
+    const MsimTire *t = &c->tire[i];
+    if (t->brake_locked) return 0.0;
+    if (!tire_on_ground(t) || !tire_slipping(t)) return t->av;
+    return (double)t->road_speed / (double)t->radius;
+}
+static float eng_diff_av(const MsimCar *c, int locked) {      /* GetDifferentialAngularVelocity, MW 0x692140 */
     float into = 0.0f; int rev = c->gear == G_REVERSE;
+    /* x87: the second wheel's value is added unrounded to the first (stored) one */
     if (eng_fwd(c)) {
-        float w = (susp_wheel_av(c, 0) + susp_wheel_av(c, 1)) * 0.5f;
-        if (!locked) { if (Abs(w) > 0.0f) into = w; }
-        else into = rev ? fminf_(w, 0.0f) : fmaxf_(w, 0.0f);
+        double w = ((double)(float)susp_wheel_av_x87(c, 1) + susp_wheel_av_x87(c, 0)) * 0.5;
+        if (!locked) { if (fabs(w) > 0.0) into = (float)w; }
+        else into = (float)(rev ? (w < 0.0 ? w : 0.0) : (w > 0.0 ? w : 0.0));
     }
     if (eng_rwd(c)) {
-        float w = (susp_wheel_av(c, 2) + susp_wheel_av(c, 3)) * 0.5f;
-        if (!locked) { if (Abs(w) > Abs(into)) into = w; }
-        else into = rev ? fminf_(w, into) : fmaxf_(w, into);
+        double w = ((double)(float)susp_wheel_av_x87(c, 3) + susp_wheel_av_x87(c, 2)) * 0.5;
+        if (!locked) { if (fabs(w) > fabs((double)into)) into = (float)w; }
+        else into = (float)(rev ? (w < into ? w : into) : (w > into ? w : into));
     }
     return into;
 }
@@ -1890,11 +2040,11 @@ static void eng_do_induction(MsimCar *c, float dT) {
     if (type == 1 && rpm < info_induction_rpm(&c->s.engine, ind)) desired = 0.0f;
     if (c->spool > desired) {
         float st = ind->spool_time_down;
-        if (st > EPS) { c->spool -= dT / st; c->spool = fmaxf_(c->spool, desired); }
+        if (st > EPS) { c->spool = (float)((double)c->spool - (double)dT / st); c->spool = fmaxf_(c->spool, desired); }
         else c->spool = desired;
     } else if (c->spool < desired) {
         float st = ind->spool_time_up;
-        if (st > EPS) { c->spool += dT / st; c->spool = fminf_(c->spool, desired); }
+        if (st > EPS) { c->spool = (float)((double)dT / st + c->spool); c->spool = fminf_(c->spool, desired); }
         else c->spool = desired;
     }
     c->spool = Clamp(c->spool, 0.0f, 1.0f);
@@ -1924,13 +2074,16 @@ static void eng_simulate(MsimCar *c, float dT) {
     const MsimEngineSpec *e = &c->s.engine;
     const MsimTransSpec *tr = &c->s.transmission;
     int carbon = c->s.game == 1;
-    float max_w, min_w, inertia, axle_w, diff_w, wheel_ratio, clutch_ratio, dir, tgr, rpm, et, bt, old, tacc, total, drive, road;
+    float max_w, min_w, inertia, axle_w, diff_w, wheel_ratio, clutch_ratio, dir, tgr, rpm, et, old, tacc, total, drive, road;
+    double bt;
     c->throttle = c->ctl_gas;          /* DoThrottle (engine never blown) */
     c->nos_boost = eng_do_nos(c, dT, c->ctl_nos);
     eng_do_ecu(c);
     eng_do_induction(c, dT);
     eng_do_shifting(c, dT);
-    max_w = RPM2RPS(e->red_line);      /* UseRevLimiter() */
+    /* UseRevLimiter(): MW 0x6a05e0 is always true; NFSC 6f1230 is input->IsAutomaticShift(), so a manual
+     * Carbon gearbox runs up to MAX_RPM instead of RED_LINE */
+    max_w = RPM2RPS(carbon && !eng_is_automatic(c) ? e->max_rpm : e->red_line);
     min_w = RPM2RPS(e->idle);
     inertia = info_engine_inertia(e, c->gear != G_NEUTRAL);
     axle_w = eng_diff_av(c, 0);
@@ -1941,9 +2094,11 @@ static void eng_simulate(MsimCar *c, float dT) {
     tgr = GEAR_RATIO(c, c->gear) * tr->final_gear * dir;
     rpm = RPS2RPM(c->eng_av);
     if (tr->torque_converter > 0.0f) {
-        float cr = tr->torque_converter * c->throttle * (1.0f - Ramp(rpm, e->idle, c->peak_torque_rpm));
-        if (eng_gear_changing(c)) cr *= clutch_ratio;
-        tgr *= 1.0f + cr;
+        /* MW 0x6af91e: product order and register use of the exe */
+        float cr = (float)(((1.0 - (double)Ramp(rpm, e->idle, c->peak_torque_rpm)) * tr->torque_converter) * c->throttle);
+        double k = cr;
+        if (eng_gear_changing(c)) k = (double)cr * clutch_ratio;
+        tgr = (float)((k + 1.0) * tgr);
     }
     if (tgr == 0.0f && c->gear != G_NEUTRAL) return;
     if (c->gear == G_REVERSE || c->gear == G_FIRST) {
@@ -1961,11 +2116,12 @@ static void eng_simulate(MsimCar *c, float dT) {
     if (carbon && c->gear == G_REVERSE) et *= 1.1f;            /* NFSC 0x6ffe60 */
     bt = eng_braking_torque(c, et, rpm);
     /* perfect launch: drag only, not modelled (GetPerfectLaunch() == 0) */
+    if (!carbon && !c->staging) bt = (float)bt;   /* MW 0x6afa6f: off the line the stored (float) value is reloaded */
     old = c->trans_v;
-    c->trans_v = min_w + diff_w * tgr * (max_w - min_w) / max_w;
+    c->trans_v = (float)(((((double)max_w - min_w) / max_w) * tgr) * diff_w + min_w);   /* MW 0x6afa82 order, x87 */
     tacc = (c->trans_v - old) / dT;
     if (c->gear != G_NEUTRAL && c->clutch_state == CL_ENGAGED && bt * axle_w * dir > 0.0f) bt = -bt;
-    if (!carbon) total = et * c->throttle + bt * (1.0f - c->throttle);
+    if (!carbon) total = (float)((double)et * c->throttle + (1.0 - (double)c->throttle) * bt);   /* MW 0x6afadd */
     else { total = et * c->throttle; if (c->throttle < 1e-6f) total += bt; }
     drive = 0.0f; road = 0.0f;
     c->engine_braking = total < 0.0f;
@@ -1976,15 +2132,15 @@ static void eng_simulate(MsimCar *c, float dT) {
             drive = total;
             road -= total * wheel_ratio;
             break;
-        case CL_ENGAGING: {
-            float diff = c->eng_av - c->trans_v, stiff = 20.0f, rd, ct;
-            if (diff > 300.0f) diff = 300.0f; else if (diff < -300.0f) diff = -300.0f;
-            rd = RPS2RPM(c->trans_v - c->eng_av);
-            if (c->clutch_rpm_diff != 0.0f && rd * c->clutch_rpm_diff < 0.0f && Abs(rd) > 2000.0f && Abs(c->clutch_rpm_diff) > 2000.0f) stiff *= 0.5f;
-            c->clutch_rpm_diff = rd;
-            ct = diff * stiff * clutch_ratio;
-            drive += ct;
-            road -= ct * wheel_ratio;
+        case CL_ENGAGING: {   /* x87 rounding as MW 0x6afb58: diff, rpm delta and clutch torque stay in registers */
+            double diff = (double)c->eng_av - (double)c->trans_v, stiff = 20.0, rd, ct;
+            if (diff > 300.0) diff = 300.0; else if (diff < -300.0) diff = -300.0;
+            rd = ((double)c->trans_v - (double)c->eng_av) * (double)RPS2RPM(1.0f);
+            if (c->clutch_rpm_diff != 0.0f && rd * c->clutch_rpm_diff < 0.0 && fabs(rd) > 2000.0 && Abs(c->clutch_rpm_diff) > 2000.0f) stiff *= 0.5;
+            c->clutch_rpm_diff = (float)rd;
+            ct = (diff * stiff) * (double)clutch_ratio;
+            drive = (float)((double)drive + ct);
+            road = (float)((double)road - ct * (double)wheel_ratio);
             break;
         }
         case CL_DISENGAGED: c->clutch_rpm_diff = 0.0f; break;
@@ -1992,11 +2148,14 @@ static void eng_simulate(MsimCar *c, float dT) {
         }
     }
     if (c->gear != G_NEUTRAL && c->clutch_state == CL_ENGAGED) {
-        float ae = (total + road) / inertia, d = ae - tacc, resp = 1.0f / inertia, r1;
+        /* x87 rounding as MW 0x6afc47: 1/inertia multiply, response sum kept in a register */
+        double inv = 1.0 / (double)inertia, rs;
+        float d = (float)(((double)road + (double)total) * inv - (double)tacc), resp = (float)inv, r1;
         float split = 1.0f - tr->torque_split;
-        if (eng_fwd(c)) { float g = Abs(tgr); resp += (1.0f - split) * 0.1f * g * g * 0.5f; }
-        if (eng_rwd(c)) { float g = Abs(tgr); resp += split * 0.1f * g * g * 0.5f; }
-        r1 = d / resp;
+        if (eng_fwd(c)) { float g = Abs(tgr); resp = (float)(((double)(1.0f - split) * g * g) * (double)0.05f + (double)resp); }
+        rs = resp;
+        if (eng_rwd(c)) { float g = Abs(tgr); rs = ((double)g * g * split) * (double)0.05f + (double)resp; }
+        r1 = (float)((double)d / rs);
         drive += fminf_(r1, 0.0f);
         road -= r1 * wheel_ratio;
     }
@@ -2015,19 +2174,21 @@ static void eng_simulate(MsimCar *c, float dT) {
             float td = total + road;
             if (road < total && td < 0.0f) {
                 float k = tgraph_value(ClutchPlay, 5, td * 1000.0f);
-                road += k * td * tr->clutch_slip;
+                road = (float)(((double)k * tr->clutch_slip) * (double)td + (double)road);   /* MW 0x6afe32 order */
             }
         }
     }
     if (c->gear != G_NEUTRAL && c->throttle > 0.0f && c->gear <= G_FIRST && c->clutch_state == CL_ENGAGED && road * total < 0.0f) {
-        float cs = tr->clutch_slip * c->throttle;
-        float pr = 1.0f - c->throttle * Ramp(rpm, e->idle, c->peak_torque_rpm), allowed;
-        cs *= pr;
-        allowed = 1.0f - cs;
-        road *= allowed * allowed;
+        /* MW 0x6aff01: pr, slip and allowed stay in registers */
+        double pr = 1.0 - (double)Ramp(rpm, e->idle, c->peak_torque_rpm) * c->throttle;
+        double allowed = 1.0 - ((double)tr->clutch_slip * c->throttle) * pr;
+        road = (float)((allowed * allowed) * (double)road);
     }
-    c->eng_aa = (total + road) / inertia;
-    c->eng_av += c->eng_aa * dT;
+    {   /* MW 0x6aff3a: the acceleration is stored, the unrounded value integrates */
+        double aa = ((double)road + (double)total) / (double)inertia;
+        c->eng_aa = (float)aa;
+        c->eng_av = (float)(aa * (double)dT + (double)c->eng_av);
+    }
     c->eng_av = Clamp(c->eng_av, min_w, max_w);
     if (tgr != 0.0f) eng_limit_free_wheels(c, max_w / tgr);
     if (c->trans_v > max_w && tgr != 0.0f) {
@@ -2364,6 +2525,13 @@ const MsimSurfaceDef *msim_find_surface(const char *name) {
     for (i = 0; i < msim_mw_num_surfaces; ++i) if (name_eq(msim_mw_surfaces[i].name, name)) return &msim_mw_surfaces[i];
     return 0;
 }
+const MsimSurfaceDef *msim_find_surface_game(const char *name, int game) {
+    int i;
+    if (game == 1)
+        for (i = 0; i < msim_carbon_num_surfaces; ++i)
+            if (name_eq(msim_carbon_surfaces[i].name, name)) return &msim_carbon_surfaces[i];
+    return msim_find_surface(name);
+}
 /* PUPartNode blend (SPEED.EXE 0x677ce0, BlendParts_float_ 0x676280): every float = a*(1-t) + b*t,
  * element-wise; array length = max(len(lo), len(hi)), a missing element reads as 0.
  * Int words here are only the Num_ counts -> max. */
@@ -2391,14 +2559,14 @@ static void lerp_part(void *out, const void *lo, const void *hi, size_t size, co
                lerp_part(&out->field, &def->field[1], &def->field[2], sizeof(type), ioffs, nio, t); } \
     } while (0)
 void msim_specs_build(const MsimCarDef *def, const int *levels, MsimSpecs *out) {
-    static const size_t tire_i[1] = {offsetof(MsimTireSpec, n_yaw_control)};
+    static const size_t tire_i[2] = {offsetof(MsimTireSpec, n_yaw_control), offsetof(MsimTireSpec, n_drift_yaw_control)};
     static const size_t trans_i[3] = {offsetof(MsimTransSpec, n_gear_ratio), offsetof(MsimTransSpec, n_differential),
                                       offsetof(MsimTransSpec, n_gear_efficiency)};
     static const size_t eng_i[3] = {offsetof(MsimEngineSpec, n_torque), offsetof(MsimEngineSpec, n_speed_limiter),
                                     offsetof(MsimEngineSpec, n_engine_braking)};
     memset(out, 0, sizeof(*out));
     out->body = def->body;
-    PART(tires, MsimTireSpec, tire_i, 1, MSIM_UP_TIRES);
+    PART(tires, MsimTireSpec, tire_i, 2, MSIM_UP_TIRES);
     PART(brakes, MsimBrakeSpec, 0, 0, MSIM_UP_BRAKES);
     PART(chassis, MsimChassisSpec, 0, 0, MSIM_UP_CHASSIS);
     PART(transmission, MsimTransSpec, trans_i, 3, MSIM_UP_TRANSMISSION);

@@ -102,6 +102,11 @@ typedef struct {
     volatile float master_volume;   /* main thread writes */
     volatile float rpm_lo, rpm_hi;  /* main thread writes: target_rpm's idle and limiter (engine record
                                        +0x1f0 / +0x1f8, SFXCTL_Physics +0x78 / +0x7c); 0 = 1000..8000 */
+    /* main thread writes, add-on cars: IDLE / RED_LINE of the car's own sim (mw_ok 0 = use rpm_lo/hi),
+       the gear (0 R, 1 N, 2 = 1st), top gear, speed in mph */
+    volatile float mw_idle, mw_red, mw_mph;
+    volatile float mw_dist;         /* carsfx writes: camera to the player's car, m (SFXCTL_3DCarPos DMix 1) */
+    volatile int mw_gear, mw_top, mw_ok;
 } EngineSynthState;
 
 /* an engine rpm on the sound's 1000..10000 scale (the pre-race scene's rev
@@ -236,6 +241,12 @@ typedef struct {
     volatile float pitch;    /* playback ratio (Doppler, detune) */
     volatile float cutoff;   /* low-pass, Hz */
     volatile float pan;      /* -1 left .. 0 centre .. +1 right (equal power, like the fx voices) */
+    /* a Carbon add-on opponent's 4-voice Ginsu (audio.c cbai_gin.inc, OPENUG2_CB_AI_GINSU): its SFXCTL rpm
+       (1000..10000), throttle 0..100, the shift / accel state that turns the mix smoothing off; per layer
+       (engine, exhaust) the mixmap's gain (linear, relative to the player's engine), pan, low pass Hz;
+       the mixmap pitch multiplier */
+    volatile float rs, thr; volatile int ns;
+    volatile float xg[2], xpan[2], xlpf[2], xpm;
 } AudioCarVoice;
 extern AudioCarVoice g_carvoice[AUDIO_CARVOICES];
 /* the car's audio row (the same table the player's turbo/shift use) */
@@ -275,6 +286,9 @@ enum { AFX_ENV = 1,     /* IG_GLOBAL/ENV_COMMON_MB clips 0..7 */
        AFX_PMAIN,       /* the URL planes' FX_MAIN_MEM patch: IG_GLOBAL/FX_MAIN_MEM_MB bank sounds 0..31 */
        AFX_EEENG,       /* a Carbon add-on car's CAR_ENG patch bank (the S10A after it), sounds 0..15 */
        AFX_EEEXH,       /* its CAR patch bank (the exhaust layer's _ee.abk), sounds 0..15 */
+       AFX_AIEE,        /* H5: + b (b < AUDIO_ADDON_AIBANKS): MW add-on AI bank b's CAR_xx_ENG_MB_EE, bank sounds 0..15 */
+       AFX_AIEE_END = AFX_AIEE + AUDIO_ADDON_AIBANKS - 1,
+       AFX_PTURBOB,     /* H5: the player's add-on SOUND/TURBO bank for its FX_TURBO patch, bank sounds 0..7 */
        AFX_TURBO };     /* + n: AI turbo bank n (audio_load_ai_turbo_banks), bank sounds 0..7 */
 /* 0..199 the AI and traffic effects, 200.. the collisions (5 hits x 12
    stitch samples, 16 scrapes), 276/277 the player's turbo whine/blow-off,
@@ -297,7 +311,8 @@ enum { AFX_ENV = 1,     /* IG_GLOBAL/ENV_COMMON_MB clips 0..7 */
    CAR_SWTN instances (disengage / engage), 579.. the road transition
    stitches (AUD_RoadTransitions: 2 sides x 4), 587.. a Carbon add-on car's
    EE patch players (CAR_ENG 8, CAR 8) */
-#define AUDIO_FXVOICES 603
+#define AUDIO_FXVOICES 671   /* 603..606: the player's add-on FX_TURBO patch (whine 2, blow-off 2);
+                                607 + 8 k: MW add-on AI car k's CAR_xx_ENG_MB_EE patch (8 players) */
 typedef struct {
     volatile int on;
     volatile int set, clip, loop;
@@ -334,6 +349,25 @@ int audio_load_ee_bank(int set, const unsigned char *d, long len);
    exhaust, SFXCTL_HybridMotor) controller: rpm (+0xb4), throttle x 10.24, +0x34 volume, +0x70.
    0 = the car has no Carbon mix. */
 int audio_hyb_ee(int L, int *rpm, int *thr, int *vol, int *o70);
+/* MW add-on cars: the engineaudio Tranny flag (the CAR_TRANNY patch); the SFXCTL_Shifting state is active */
+int audio_mw_tranny(const char *carname);
+/* the player's add-on turbo bank (set AFX_PTURBOB) is loaded: its FX_TURBO patch plays the turbo */
+int audio_pturbo_patch(void);
+/* MW add-on AI bank b (audio_load_ai_addon_banks) has its EE patch's sounds (set AFX_AIEE + b) */
+int audio_aiee_ok(int b);
+/* MW add-on AI car k's SFXCTL chain from its own msim state; out = EngRPM, EngTorque, m_iEngineVol (car NULL: reset) */
+int audio_mw_ai(int k, const char *car, float pct, float thr, int gear, int top, float mph, float dt, float out[3]);
+/* AI car k's chain (after audio_mw_ai): SFXCTL_Physics rpm, accelerating, and the shift / accel-attack
+   state that turns a Carbon car's mix smoothing off (0x511eb0); 0 = no chain */
+int audio_mw_ai_state(int k, float *prpm, int *acc, int *ns);
+/* bank b (3 + ..) plays a Carbon car's own 4-voice Ginsu (cbai_gin.inc) */
+int audio_cbai_gin(int b);
+int audio_mw_shifting(void);
+/* xmix (carsfx.c, the EA mixmap): the player's add-on car's DMix on its Ginsu voices -- layer gain (1 = the
+   static level), low pass Hz (>= 20000 = off), pitch multiplier; and its SFXCTL mixmap inputs
+   (PhysicsRPM, accelerating, up-shift disengage, shifting, AvgDeltaRPM, AccelDeltaRPMThreshold); 0 = none */
+void audio_addon_dmix(const float gain[2], const float lpf[2], float pmul);
+int audio_addon_ctl(float *prpm, int *acc, int *updis, int *shift, float *dlast, float *dthr);
 /* sound k of set has an authored loop */
 int audio_fx_loop(int set, int k);
 /* the turbo bank index (0x7f3338) of an audio row at a turbo upgrade

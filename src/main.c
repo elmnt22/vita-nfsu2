@@ -2129,6 +2129,27 @@ static int addon_wheel_place(const char *car, const N2CarConfig *cfg, float mr, 
     return 1;
 }
 
+/* an add-on car's drawn camber (MW CarRender, near LODs): each tyre turned about the car's
+   forward axis round its hub by Camber{Front,Rear} x 7 deg, top in (FL / RL +, FR / RR -), and
+   its axle pushed down Camber x 0.03 m. Wheel matrices: ours FL FR RL RR, column-major. */
+static void addon_wheel_camber(const char *car, float (*m)[16], int n) {
+    const AcRender *r = car ? addcar_render(car) : NULL;
+    if (!r) return;
+    for (int k = 0; k < 4; k++) {
+        float cam = k < 2 ? r->camber_front : r->camber_rear;
+        if (cam == 0.0f) continue;
+        float a = cam * 7.0f * 0.017453292f * ((k & 1) ? -1.0f : 1.0f), c = cosf(a), s = sinf(a);
+        for (int i = 0; i < n; i++) {
+            float *M = m[i * 4 + k];
+            for (int j = 0; j < 3; j++) {
+                float y = M[4 * j + 1], z = M[4 * j + 2];
+                M[4 * j + 1] = y * c - z * s; M[4 * j + 2] = y * s + z * c;
+            }
+            M[14] -= cam * 0.03f;
+        }
+    }
+}
+
 /* The retail light records do not carry bulb wattage. Keep the visual response
  * tied to the installed local STYLE/KIT value, with a small bounded step for
  * aftermarket parts instead of inventing per-brand physics. */
@@ -3156,8 +3177,7 @@ static int prepare_car_switch_(CarSwitchCandidate *candidate,
     N2Tpk xpt; memset(&xpt, 0, sizeof xpt); int xpn = 0;
     if (xp) {
         xpt = addcar_pack_tpk(xp, xpl);
-        candidate->nkeys += n2_tpk_keys(xp, xpt, candidate->keys + candidate->nkeys, 512 - candidate->nkeys);
-    }
+        candidate->nkeys += n2_tpk_keys(xp, xpt, candidate->keys + candidate->nkeys, 512 - candidate->nkeys);    }
     candidate->config.body_kit = 0;
     if (g_load_cfg) candidate->config = *g_load_cfg;
     if (g_load_pp) memcpy(candidate->config.perf, g_load_pp->fit, sizeof candidate->config.perf);
@@ -4276,6 +4296,8 @@ static void n2_use_own_sim(N2Sim *s, const unsigned char *rec, const PerfParts *
         m.engine_rev = r->engine_rev; m.engine_rev_angle = r->engine_rev_angle; m.engine_rev_speed = r->engine_rev_speed;
         m.vib_freq = r->vib_freq; m.vib_max = r->vib_max; m.vib_min = r->vib_min;
         m.wheel_well = r->wheel_well * 0.0254f;
+        m.road_noise = r->road_noise;
+        m.carbon = addcar_game(addcar_index(name)) == CC_GAME_CARBON;
         n2sim_msim_render(s, &m);
     }
 }
@@ -5248,6 +5270,7 @@ static int n2_active(void)
 /* ShowcaseMagazineDialog::ShowOff 800ea288: SetControlMode(0) + CarDriver::SetBrake(0.8) */
 static int g_sc_showoff;
 static uint32_t g_sim_sc_zone;   /* test aid (simulator): OPENUG2_SIM_SHOWCASE's zone */
+static float rt_body_scale(void);   /* Carbon body motion scale: 0.5 in a drift race */
 static float n2_player_tick(const N2Scene *scene, float carpos[3], float vel[2], float *heading,
                             float *speed, float gas, float brake, float steer, int handbrake,
                             int manual, int shift, int hold, int nitrous)
@@ -5350,6 +5373,7 @@ static float n2_player_tick(const N2Scene *scene, float carpos[3], float vel[2],
         float mph = sqrtf(g_n2s.vel[0] * g_n2s.vel[0] + g_n2s.vel[1] * g_n2s.vel[1]) * 2.23699f;
         hyd_player(g_n2, mph, hk[SDL_SCANCODE_KP_8] != 0, hk[SDL_SCANCODE_KP_7] != 0, -rx, -ry,
                    (float)SDL_GetTicks() * 0.001f);
+        if (n2sim_is_msim(g_n2)) n2sim_msim_body_scale(g_n2, rt_body_scale());
         n2sim_input(g_n2, &in);
     }
     g_n2_coll = g_cc && g_wcoll && wcoll_pack_count(g_wcoll) > 0;
@@ -5590,6 +5614,7 @@ static void n2_skid_ctl(N2SkidCtl *k, const N2State *o, float brake, float handb
     }
 }
 /* The body pose for the renderer and the ride diagnostics. */
+static float g_ride_alift;   /* the add-on car's anim_lift of the same state (the drawn body's lift) */
 static void n2_fill_ride(PhysRideState *r)
 {
     float pz = g_n2s.rot[2], rz = g_n2s.rot[5];
@@ -5598,6 +5623,7 @@ static void n2_fill_ride(PhysRideState *r)
     r->roll = asinf(rz < -1 ? -1 : rz > 1 ? 1 : rz);
     /* an add-on car's own renderer moves its body (N2State anim_*) */
     r->pitch -= g_n2s.anim_pitch; r->roll += g_n2s.anim_roll; r->z += g_n2s.anim_lift;
+    g_ride_alift = g_n2s.anim_lift;
     r->pitch_rate = r->roll_rate = 0; r->body_roll = 0;
     r->contact_mask = 0;
     /* the sim's wheels are FL FR RR RL; the renderer's FL FR RL RR */
@@ -5913,6 +5939,7 @@ static struct {
         HudStyle hud;
     } sty;
 } g_rt;
+static float rt_body_scale(void) { return g_rt.active && g_rt.drift ? 0.5f : 1.0f; }
 /* port: a canyon duel's state (canyon.c): on for this race (cleared with the race), leg 2 asked
    for by leg 1's results, the duel's end (1 leg 1 over the line, 2 decided; places set) */
 static Canyon g_cyn;
@@ -6306,8 +6333,53 @@ static float sim_base(const N2Sim *s)
         b += (bd.pos[j] - (bd.com[0] * bd.R[j] + bd.com[1] * bd.R[4 + j] + bd.com[2] * bd.R[8 + j]) - st.pos[j]) * bd.R[8 + j];
     return b;
 }
+/* An add-on car on its own simulation is drawn where its own game's renderer puts it
+   (CarRenderConn::UpdateRenderMatrix: the body motion N2State anim_*, the ecar RideHeight in
+   the state's pos, Carbon's 0.03 m), not at the simulation body: the body matrix the drawn
+   model takes (n2_fill_ride / rt_fill_car -> phys_ride_up -> mat_car at the record's base
+   avg(R - z), rec_ride). MW RenderFlaresOnCar / DoSkids / the emitters take that same render
+   matrix, so the car's markers stay on the drawn body as it rolls, pitches and hops. */
+/* the body matrix each add-on car was drawn with this frame (player Model, opponent AIModel):
+   its flares, light trail, plate-side effects and emitters take exactly that matrix */
+typedef struct { const N2Sim *s; unsigned fr; float m[16]; } DrawnPose;
+static DrawnPose g_drawn[32]; static unsigned g_drawn_now = 1;
+static void drawn_pose_keep(const N2Sim *s, const float m[16])
+{
+    if (!s || !n2sim_is_msim(s)) return;
+    int k, free_k = -1;
+    for (k = 0; k < 32 && g_drawn[k].s != s; k++)
+        if (free_k < 0 && (!g_drawn[k].s || g_drawn[k].fr != g_drawn_now)) free_k = k;
+    if (k == 32) { if (free_k < 0) return; k = free_k; }
+    g_drawn[k].s = s; g_drawn[k].fr = g_drawn_now; memcpy(g_drawn[k].m, m, sizeof g_drawn[k].m);
+}
+static int acid_render_pose(const N2Sim *s, const N2State *t, float pos[3], float mat[16])
+{
+    static N2State st;
+    if (!s || !n2sim_is_msim(s)) return 0;
+    for (int k = 0; k < 32; k++)
+        if (g_drawn[k].s == s && g_drawn[k].fr == g_drawn_now) {
+            memcpy(mat, g_drawn[k].m, 16 * sizeof *mat);
+            pos[0] = mat[12]; pos[1] = mat[13]; pos[2] = mat[14];
+            return 1;
+        }
+    if (!t) { n2sim_state(s, &st); t = &st; }
+    float base = 0.0f;
+    for (int i = 0; i < 4; i++)
+        base += n2sim_param(s, 0x10 + 0x30 * i + 16) - n2sim_param(s, 0x10 + 0x30 * i + 8);
+    base *= 0.25f;
+    PhysRideState r; memset(&r, 0, sizeof r);
+    float pz = t->rot[2], rz = t->rot[5];
+    r.pitch = asinf(pz < -1 ? -1 : pz > 1 ? 1 : pz) - t->anim_pitch;
+    r.roll = asinf(rz < -1 ? -1 : rz > 1 ? 1 : rz) + t->anim_roll;
+    float up[3];
+    phys_ride_up(&r, t->heading, up);
+    mat_car(t->pos, t->heading, up, base + t->anim_lift, mat);
+    pos[0] = mat[12]; pos[1] = mat[13]; pos[2] = mat[14];
+    return 1;
+}
 static void acid_car_pose(const N2Sim *s, float pos[3], float mat[16])
 {
+    if (acid_render_pose(s, g_acid_rpst, pos, mat)) return;
     if (g_acid_rpst) {
         const N2State *t = g_acid_rpst;
         float b = sim_base(s);
@@ -6364,6 +6436,12 @@ static int car_drops_centre_flare(const char *car, const N2CarConfig *cfg)
 static int g_acid_nocentre;   /* set by the acid_slot_step caller */
 static int car_brake_lit(const N2Sim *s)
 {
+#ifdef OPENUG2_SIM_PRE_H
+    {   /* test aid (simulator): OPENUG2_SIM_BRAKELIT holds every car's brake lights on (shots) */
+        static int on = -1; if (on < 0) on = getenv("OPENUG2_SIM_BRAKELIT") != NULL;
+        if (on && s) return 1;
+    }
+#endif
     for (int k = 0; s && k < g_rt.n; k++)
         if (g_rt.car[k].s == s) return g_rt.abrake_t[k] != 0.0f && g_rt.t - g_rt.abrake_t[k] <= 0.5f;
     return s && n2sim_brake(s) > 0.05f;
@@ -6420,6 +6498,10 @@ static void car_light_flares(AcidSlot *a, const N2Sim *s, const N2State *st, int
     acid_car_pose(s, pos, m);
     int braking = g_acid_rpst ? (g_acid_rpl & RPL_BRAKE) != 0 : car_brake_lit(s);
     float lr = braking ? 0.85f + 16.0f : 0.85f, centre = braking && !g_acid_nocentre ? 0.5f * lr : 0.0f;
+    /* an add-on car's own game: MW CarRenderInfo::RenderFlaresOnCar (base_brakelight_intensity 0.5,
+       + BrakeLightScaleFactor 16 while lit; centre 0, 16.5 lit) and NFSC 0x7cbc40 (0.5 / 16.5, centre
+       0 / 16.5) -- the tail lamps glow at 0.5, not UG2's 0.85; lit both clamp to 1 */
+    if (n2sim_is_msim(s)) { lr = braking ? 16.5f : 0.5f; centre = braking && !g_acid_nocentre ? 16.5f : 0.0f; }
     car_light_flares_at(pos, m, mk, nmk, 2.0f, lr, centre, 0.0f);
     if (!a || !st) return;
     if (a->tr_n == 0) {
@@ -6972,6 +7054,11 @@ static void rt_sound_frame(float dt, const float eye[3], const float V[16], cons
         rt_sound_car_fx(o, c);
         memcpy(o->skid, g_rt.askid3[k], sizeof o->skid);
         for (int i = 0; i < 9 && !o->turbo; i++) o->turbo = n2sim_param(c->s, 0x224 + 4 * i) > 0;   /* 0x457b00 */
+        {   float lo, hi;   /* H5: an add-on car on msim: its own engine state for its sound controllers */
+            if (n2sim_is_msim(c->s) && n2sim_snd_range(c->s, &lo, &hi)) {
+                o->msim = 1; o->mpct = (c->st.rpm - lo) / (hi - lo); o->mthr = c->st.throttle * 100.0f;
+            }
+        }
     }
     int ntr = g_rt.ntr < RT_TMAX ? g_rt.ntr : RT_TMAX;
     for (int i = 0; i < ntr; i++) {
@@ -13796,6 +13883,9 @@ static void rt_fill_ai(AiCar *ais)
    race's opponents at RT_K0.. (expanded inside main) */
 #define AI_N_ALL     (nai + g_rt.ndraw + g_rt.ntr)
 #define AI_K(i)      ((i) < nai ? (i) : (i) - nai < g_rt.ndraw ? RT_K0 + (i) - nai : RT_T0 + (i) - nai - g_rt.ndraw)
+/* an add-on opponent's drawn lift (rt_fill_car: ride.z = state z + anim_lift) and its sim */
+#define AI_ALIFT(k)  ((k) >= RT_K0 && ais[k].ride_ready ? ais[k].ride.z - ais[k].pos[2] : 0.0f)
+#define AI_SIM(k)    ((k) >= RT_T0 ? g_rt.tcar[(k) - RT_T0].s : (k) >= RT_K0 ? g_rt.car[(k) - RT_K0].s : NULL)
 /* IsCarBlinkingOrPoofed 0x60d4f0: a poofed car is drawn only while it
    blinks (0x5ebff0) and the game runs, every other frame (0x870818 & 1) */
 static unsigned g_rframe;
@@ -19090,6 +19180,11 @@ int main(int argc, char **argv) {
             if (seen || nmap >= (int)(sizeof mapkey / sizeof mapkey[0])) continue;
             N2Tex ct;
             int loaded = ctdata && n2_load_car_tex_by_key(ctdata, ctlen, tk, &ct);
+            if (!loaded) {   /* F1/F4: an add-on boot car's own game's shared car materials before UG2's
+                                GLOBALB, as prepare_car_switch_ (its keys are in ckeys) */
+                long xpl = 0; const unsigned char *xp = addcar_global_pack(carname, &xpl);
+                if (xp) { memset(&ct, 0, sizeof ct); loaded = n2_tpk_decode(xp, xpl, addcar_pack_tpk(xp, xpl), tk, &ct) && ct.rgb; }
+            }
             if (!loaded && globdata)
                 loaded = n2_tpk_decode(globdata, globlen, globaltpk, tk, &ct);
             if (loaded) {
@@ -20803,7 +20898,7 @@ int main(int argc, char **argv) {
     Uint64 vita_tick_prev = 0; float vita_tick_acc = 0.0f;
 #endif
     while (running) {
-        g_rframe++;
+        g_rframe++; g_drawn_now = g_rframe + 1;   /* add-on cars: this frame's drawn body poses (drawn_pose_keep) */
         {   static Uint32 rt_last; Uint32 rt_now = SDL_GetTicks();   /* CareerSpeech RealTimer (FE too) */
             if (rt_last && g_career_mode) career_speech_real(rt_now - rt_last);
             rt_last = rt_now; }
@@ -25052,6 +25147,13 @@ int main(int argc, char **argv) {
               g_engine.rpm_lo = n2sim_param(g_n2, 0x1f0);
               g_engine.rpm_hi = n2sim_param(g_n2, 0x1f8);
           } else g_engine.rpm_lo = g_engine.rpm_hi = 0.0f;
+          {   /* add-on cars: the sound's rpm pct on the car's own IDLE..RED_LINE, the gear, mph (audio.c mw_ctl) */
+              float a, b;
+              int ok = g_n2 && g_n2rec_ok && !g_rt.rev_on && n2sim_snd_range(g_n2, &a, &b);
+              if (ok) { g_engine.mw_idle = a; g_engine.mw_red = b; }
+              g_engine.mw_gear = g_n2s.gear; g_engine.mw_top = g_n2s.gears + 1;
+              g_engine.mw_mph = fabsf(g_n2s.speed) * 2.237f; g_engine.mw_ok = ok;
+          }
           if (g_rt.rev_on) {   /* the scene's revs are on the sound's 1000..10000 scale */
               g_engine.target_rpm = eng_eax_to_rpm(g_rt.rev.rpm);
               g_engine.load = g_rt.rev.thr * 0.01f;     /* throttle 0..100 */
@@ -26795,6 +26897,18 @@ int main(int argc, char **argv) {
                 float in = (race_state == 1 || rp_up()) && !sstatic && !g_route_glide ? g_n2s.wheel_skid[k] : 0.0f;
                 if (in <= 0.0f) { wpen[k] = 0; continue; }
                 float cur[3] = { g_n2s.wheel_cpt[k][0], g_n2s.wheel_cpt[k][1], g_n2s.wheel_cpt[k][2] + 0.03f };
+                {   /* an add-on car: MW TireState::DoSkids 0x745580 centres the mark on the tyre
+                       matrix's origin under the render matrix -- TireOffsets x, y (the record's
+                       +0x1c, the tyre's outer face; no kit offset: UpdateTires 0x746d88 copies
+                       TireOffsets) -- not on the physics contact (Carbon 7c1090 the same) */
+                    float rp[3], rm[16];
+                    if (acid_render_pose(g_n2, NULL, rp, rm)) {
+                        float lx = n2sim_param(g_n2, 0x10 + 0x30 * k), ly = n2sim_param(g_n2, 0x10 + 0x30 * k + 0x1c);
+                        float lz = n2sim_param(g_n2, 0x10 + 0x30 * k + 8) - n2sim_param(g_n2, 0x10 + 0x30 * k + 16);
+                        cur[0] = rm[0] * lx + rm[4] * ly + rm[8] * lz + rm[12];
+                        cur[1] = rm[1] * lx + rm[5] * ly + rm[9] * lz + rm[13];
+                    }
+                }
                 if (in > skmax) skmax = in;
                 if (wpen[k]) {
                     float *seg = skid[wseg[k]];
@@ -27930,7 +28044,7 @@ int main(int argc, char **argv) {
                         if (tv && tv->has_n2rec && rec_ride(tv->n2rec, &orb, NULL)) bride = orb;
                         float aup[3] = { 0, 0, 1 }, Mm[16], MVPa[16];
                         if (ais[k].ride_ready) phys_ride_body_up(&ais[k].ride, ais[k].head, aup);
-                        mat_car(ais[k].pos, ais[k].head, aup, bride, Mm);
+                        mat_car(ais[k].pos, ais[k].head, aup, bride + AI_ALIFT(k), Mm);
                         float cmin[3] = { ais[k].pos[0]-3, ais[k].pos[1]-3, ais[k].pos[2]-1 };
                         float cmax[3] = { ais[k].pos[0]+3, ais[k].pos[1]+3, ais[k].pos[2]+3 };
                         if (!world_box_in_view(mplanes, cmin, cmax)) continue;
@@ -28198,7 +28312,7 @@ int main(int argc, char **argv) {
         float lamp_model[16],body_up[3]={car_up[0],car_up[1],car_up[2]};
         if(g_ride_ready && !g_showroom && (follow_roam_ai || (!sstatic && !capture_policy.freeze_motion && !race_auto)))
             phys_ride_body_up(&g_ride,heading,body_up);
-        mat_car(carpos,heading,body_up,car_body_ride,lamp_model);
+        mat_car(carpos,heading,body_up,car_body_ride+(g_n2 && n2sim_is_msim(g_n2)?g_ride_alift:0.0f),lamp_model);
         int long_beam=beam_high || beam_flash;
         { float bc[3]; n2_bulb_rgb(&carcfg, bc); glUniform3fv(rp.uHeadColor, 1, bc); }
         render_headlights(&rp,lamp_model,bloomc,long_beam,
@@ -29613,6 +29727,11 @@ int main(int argc, char **argv) {
                ride may sit slightly lower for a per-car stock suspension tune;
                both use the exact gameplay contact with no render-only Z lag. */
             float ride = car_body_ride;   /* body collision envelope uses this ride */
+            /* an add-on car: its renderer's lift (N2State anim_lift: wheel hop, road noise, the
+               WheelWell clamp, Carbon's -0.03 m) along the body's up, body and tyres alike (its
+               anim_comp keeps the tyres where the simulation has them in that lifted frame) */
+            float alift = g_n2 && n2sim_is_msim(g_n2) ? g_ride_alift : 0.0f;
+            ride += alift;
             float bodypos[3] = { carpos[0], carpos[1], carpos[2] };
             float wheelpos[3] = { carpos[0], carpos[1], carpos[2] };
             if (g_showroom) {   /* the garage turntable: the car on its slot (tt_car_offset) */
@@ -29626,10 +29745,11 @@ int main(int argc, char **argv) {
                 g_room_ride[0] = ride; g_room_ride[1] = car_ride;   /* for tt_old_take */
                 memcpy(g_room_up[0], body_up, sizeof g_room_up[0]); memcpy(g_room_up[1], car_up, sizeof g_room_up[1]);
             }
+            if (!g_showroom) drawn_pose_keep(g_n2, Model);
             mat_mul(MVP, Model, MVPc);
             /* Wheels never inherit the body spring/drop: their hub stays one
                scaled tyre radius above the exact gameplay contact. */
-            mat_car(wheelpos, heading, car_up, car_ride, WheelModel);
+            mat_car(wheelpos, heading, car_up, car_ride + alift, WheelModel);
             mat_mul(MVP, WheelModel, MVPwheel);
             glUniformMatrix4fv(uMVP, 1, GL_FALSE, MVPc);
             render_model(&rp,Model);
@@ -29790,6 +29910,7 @@ int main(int argc, char **argv) {
                           memcpy(P, p2, sizeof P);
                       }
                       memcpy(spinT[k],P,sizeof(P));
+                      if (aw && k == 3) { addon_wheel_camber(carname, wheelT, 1); addon_wheel_camber(carname, spinT, 1); }
                   } } } }
             float wheelWorld[4][16],brakeWorld[4][16],spinWorld[4][16];
             for(int k=0;k<4;k++) {
@@ -29813,6 +29934,9 @@ int main(int argc, char **argv) {
             int ncat_paint[5] = { 0, 0, 0, 0, 0 };   /* spoiler, roof, tip, brakes, mirrors: meshes this frame */
             int brake_lights=(throttle < -0.1f && speed > 0.01f) || handbrake;
             if (rp_up()) brake_lights = (g_rp_lt[0] & RPL_TAIL) != 0;   /* replay: as recorded */
+#ifdef OPENUG2_SIM_PRE_H
+            if (getenv("OPENUG2_SIM_BRAKELIT")) brake_lights = 1;   /* test aid, as car_brake_lit */
+#endif
             else g_rp_plights = (g_rp_plights & ~RPL_TAIL) | (brake_lights ? RPL_TAIL : 0);
             int tail_on=g_dbg.night_mode || brake_lights;
             int vq=g_dbg.vehicle_quality<0?0:g_dbg.vehicle_quality>2?2:g_dbg.vehicle_quality;
@@ -30408,12 +30532,14 @@ int main(int argc, char **argv) {
                 ai_wheel_matrices(&draw_wheel,oscale,ais[k].wheel_angle,steer,
                                   ais[k].ride_ready?&ais[k].ride:NULL,
                                   aiWheelT,aiBrakeT,aiaw_ok?(const float(*)[4])aiaw:NULL);
+                if(aiaw_ok)addon_wheel_camber(AI_CAR_NAME(k),aiWheelT,1);
                 if(ais[k].ride_ready)phys_ride_up(&ais[k].ride,ais[k].head,aup);
                 else world_ground_pose(&scene,ais[k].pos[0],ais[k].pos[1],ais[k].pos[2],&aiz,aup);
-                mat_car(ais[k].pos, ais[k].head, aup, owheelride, AIWheelModel);
+                mat_car(ais[k].pos, ais[k].head, aup, owheelride + AI_ALIFT(k), AIWheelModel);
                 mat_mul(MVP, AIWheelModel, AIWheelMVP);
                 if(ais[k].ride_ready)phys_ride_body_up(&ais[k].ride,ais[k].head,aup);
-                mat_car(ais[k].pos, ais[k].head, aup, obodyride, AIModel);
+                mat_car(ais[k].pos, ais[k].head, aup, obodyride + AI_ALIFT(k), AIModel);
+                drawn_pose_keep(AI_SIM(k), AIModel);
                 mat_mul(MVP, AIModel, AIMVPc);
                 int reduced_detail = 0;
 #ifdef __vita__
@@ -31303,7 +31429,7 @@ int main(int argc, char **argv) {
                 float oscale=g_dbg.wheel_scale>0.05f?g_dbg.wheel_scale:1.0f, orb;
                 float obr=tv && tv->has_n2rec && rec_ride(tv->n2rec,&orb,NULL) ? orb
                         : body_ride_height(ride*oscale,floor,g_dbg.body_drop);
-                mat_car(ais[c].pos,ais[c].head,aup,obr,model);
+                mat_car(ais[c].pos,ais[c].head,aup,obr+AI_ALIFT(c),model);
                 for (int b=0;b<4;b++) {
                     if(lamps[b][3]<.5f||(b<2?!g_dbg.night_mode:(!g_dbg.night_mode&&!ais[c].braking)))continue;
                     float bx=model[0]*lamps[b][0]+model[4]*lamps[b][1]+

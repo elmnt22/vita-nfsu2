@@ -470,7 +470,7 @@ struct N2Sim {
     float ms_out[16 + 6];              /* the body as ms_sync_out left it (pos in [12..14], v, w) */
     N2MsRender ms_r; int ms_r_on;        /* its own render attributes (n2sim_msim_render) */
     float an_acc_t, an_time, an_v[3], an_steer[2], an_shifting, an_shiftp, an_power, an_torque, an_vib;
-    float an_extra[2], an_hop[3], an_hopc[4];
+    float an_extra[2], an_hop[3], an_hopc[4], an_noise[3], an_bscale;
     int   an_vok, an_gchg;
     int   ms_ai;                       /* the last controls came from n2sim_controls (a driver), not the pad */
 };
@@ -3572,10 +3572,11 @@ static int ms_ground(void *user, const float p[3], float *h, float n[3], MsimSur
     if (!s->ground || !s->ground(s->user, u[0], u[1], u[2] + 0.5f, &z, nn, &sf)) return 0;
     *h = z; u2m(n, nn);
     if (sf < 0 || sf >= WCOLL_NSURF) sf = 0;
-    /* the retail surface as the MW one it is (asphalt unless grass / dirt / gravel /
+    /* the retail surface as its own game's one it is (asphalt unless grass / dirt / gravel /
        cobbles); the key keeps the UG2 index in its low 5 bits for the car state */
-    const MsimSurfaceDef *d = msim_find_surface(sf == 15 ? "grass" : sf == 8 ? "dirt" : sf == 9 ? "gravel" :
-                                                sf == 11 ? "cobble" : sf == 16 ? "concrete" : "asphalt");
+    const MsimSurfaceDef *d = msim_find_surface_game(sf == 15 ? "grass" : sf == 8 ? "dirt" : sf == 9 ? "gravel" :
+                                                sf == 11 ? "cobble" : sf == 16 ? "concrete" : "asphalt",
+                                                     s->ms ? s->ms->s.game : 0);   /* its own game's simsurface */
     if (d) {
         surf->key = (d->key & ~31u) | (unsigned)sf;
         surf->rolling_resistance = d->rolling_resistance; surf->drive_grip = d->drive_grip;
@@ -3739,14 +3740,44 @@ static void ms_anim(N2Sim *s, float dt)
             s->an_hopc[i] = sinf(tire_hop * sc) * (x0 - xi);
         }
     }
+    /* UpdateRoadNoise / AddRoadNoise (0x745c70 / 0x7390b0): the roughest surface under a
+       grounded tyre (simsurface RenderNoise: grass / dirt / gravel / cobble 10 Hz, 1 deg, 0..50 m/s
+       in both games; asphalt / concrete none). No blow-outs in UG2; the 30 m view test is not run. */
+    {
+        float *N = s->an_noise; N[0] = N[1] = N[2] = 0;
+        unsigned gs = 0; int rough = 0;
+        for (int k = 0; k < 4; k++) if (msim_IsWheelOnGround(c, k)) {
+            unsigned sf = c->tire[k].surface.key & 31u;
+            gs |= 1u << k;
+            if (sf == 15 || sf == 8 || sf == 9 || sf == 11) rough = 1;
+        }
+        if (rough && gs) {
+            float in = ms_ramp(speed, 0.0f, 50.0f), fr = 10.0f * in, am = R->road_noise * MS_D2R(1.0f) * in;
+            unsigned df = gs & 3u, dr = gs & 12u, dl = gs & 6u, dg = gs & 9u;
+            float np = am * (sinf(t * (fr * 2.0f * PI_F)) * 0.5f);
+            if (!df) np = fabsf(np);
+            if (!dr) np = -fabsf(np);
+            float nr = am * sinf((t + 0.33f) * (fr * 2.0f * PI_F));
+            if (!dg) nr = fabsf(nr);
+            if (!dl) nr = -fabsf(nr);
+            N[1] = np; N[0] = nr;
+            float sy = sinf(N[1]), sx = sinf(N[0]);
+            const float *w0 = s->P + 0x10 / 4, *w1 = s->P + (0x10 + 0x30) / 4, *w2 = s->P + (0x10 + 0x60) / 4;
+            N[2] = fmaxf(w0[0] * sy, 0.0f);
+            N[2] = fmaxf(w2[0] * sy, N[2]);
+            N[2] = fmaxf(w0[1] * sx, N[2]);
+            N[2] = fmaxf(w1[1] * sx, N[2]);
+        }
+    }
     /* UpdateBodyAnimation */
     {
         const float *f = b->R, *l = b->R + 4;
         float la = (acc[0] * l[0] + acc[1] * l[1] + acc[2] * l[2]) / 9.8f;
         float fa = (acc[0] * f[0] + acc[1] * f[1] + acc[2] * f[2]) / 9.8f;
         const float *pc = fa < 0 ? R->dive : R->squat, *rc = R->roll;
-        float maxp = motion * MS_D2R(pc[0]), ratep = MS_D2R(pc[2]) * T;
-        float maxr = motion * MS_D2R(rc[0]), rater = MS_D2R(rc[2]) * T;
+        float bs = s->an_bscale;
+        float maxp = motion * MS_D2R(pc[0] * bs), ratep = MS_D2R(pc[2] * bs) * T;
+        float maxr = motion * MS_D2R(rc[0] * bs), rater = MS_D2R(rc[2] * bs) * T;
         if (fabsf(la) < 0.2f) la = 0;
         if (fabsf(fa) < 0.2f) fa = 0;
         float dx = (maxr + maxr) * (ms_ramp(la, -rc[1], rc[1]) - 0.5f);
@@ -3805,9 +3836,10 @@ static void ms_anim_state(const N2Sim *s, N2State *o)
 {
     if (!s->ms_r_on) return;
     const N2MsRender *R = &s->ms_r;
-    float roll = s->an_hop[0] + s->an_extra[0] + s->an_torque + s->an_vib;
-    float pitch = s->an_hop[1] + s->an_extra[1] + s->an_shiftp + MS_D2R(R->extra_pitch);
-    float lift = s->an_hop[2];
+    /* retail (speed.exe 0x74715d / 0x7471a3): the pitch noise goes into roll and pitch alike */
+    float roll = s->an_hop[0] + s->an_extra[0] + s->an_noise[1] + s->an_torque + s->an_vib;
+    float pitch = s->an_hop[1] + s->an_extra[1] + s->an_noise[1] + s->an_shiftp + MS_D2R(R->extra_pitch);
+    float lift = s->an_hop[2] + s->an_noise[2];
     float cr = cosf(roll), sr = sinf(roll), cp = cosf(pitch), sp = sinf(pitch);
     /* rows: Rx(roll) * Ry(pitch), row vectors (eRotateX, eRotateY, eMulMatrix) */
     const float Rl[3][3] = { { cp, 0, -sp }, { sr * sp, cr, sr * cp }, { cr * sp, -sr, cr * cp } };
@@ -3827,12 +3859,18 @@ static void ms_anim_state(const N2Sim *s, N2State *o)
         const float *wr = s->P + (0x10 + 0x30 * i) / 4;
         o->anim_comp[i] = tz[i] - (wr[2] + o->wheel_comp[i]);
     }
+    /* Carbon: the render matrix (body and tyres) 0.03 m lower (BuildRenderMatrix 0x7af0f0) */
+    if (R->carbon) lift -= 0.03f;
     o->anim_pitch = pitch; o->anim_roll = roll; o->anim_lift = lift;
+}
+void n2sim_msim_body_scale(N2Sim *s, float scale)
+{
+    if (s) s->an_bscale = s->ms_r.carbon ? scale : 1.0f;   /* MW has no such scale */
 }
 void n2sim_msim_render(N2Sim *s, const N2MsRender *r)
 {
     if (!s) return;
-    if (r) { s->ms_r = *r; s->ms_r_on = 1; } else s->ms_r_on = 0;
+    if (r) { s->ms_r = *r; s->ms_r_on = 1; s->an_bscale = 1.0f; } else s->ms_r_on = 0;
 }
 static void ms_frame(N2Sim *s, float dt)
 {
@@ -3966,11 +4004,25 @@ static void ms_state(const N2Sim *s, N2State *o)
         o->wheel_slipv[i][0] = sliding ? lsl : 0; o->wheel_slipv[i][1] = lat;
         o->wheel_latv[i] = fabsf(lat);
         o->wheel_skid[i] = o->wheel_skid_w[i] = 0;
+        /* its own game's tyre marks: DrawCar's packet (skid = |GetWheelSkid|, slip = |GetWheelSlip|
+           less GetToleratedSlip, on the ground), CarRenderConn::UpdateTires 0x746e2b: intensity
+           sqrt(max(skid x 0.05 - 0.1, 0)^2 + max(slip x 0.2 - 0.1, 0)^2), TireState::DoSkids 0x745580:
+           a mark while it is over 0.3 (MinimumSkidWidthScale), TireSkidWidth (+0x14) x max(dot, 0.5)
+           wide with no surface scale, strength max(dot x intensity, 0.3); dot = the tyre's axle
+           against its travel (Carbon 7c1090 the same). Strength held to 1 for the mark alpha. */
         float vl = sqrtf(v[0] * v[0] + v[1] * v[1]);
-        if (sliding && o->wheel_contact[i] && vl > 1.0f) {
-            float l2 = fabsf((M[4] * -v[1] + M[5] * v[0]) / vl);
-            o->wheel_skid_w[i] = wr[5] * SURF(o->wheel_surface[i])->skid_width * (l2 < 0.5f ? 0.5f : l2);
-            o->wheel_skid[i] = l2 < 0.3f ? 0.3f : l2;
+        if (o->wheel_contact[i] && vl > 1e-3f) {
+            float sk = fabsf(lat), sl = fabsf(lsl), tol = msim_GetToleratedSlip(c, k);
+            sl = sl > tol ? sl - tol : 0.0f;
+            sk = fabsf(sk * 0.05f) - 0.1f; sl = fabsf(sl * 0.2f) - 0.1f;
+            sk = sk > 0 ? sk : 0; sl = sl > 0 ? sl : 0;
+            float in = sqrtf(sk * sk + sl * sl);
+            if (in > 0.3f) {
+                float l2 = fabsf((M[4] * -v[1] + M[5] * v[0]) / vl);
+                o->wheel_skid_w[i] = wr[5] * (l2 < 0.5f ? 0.5f : l2);
+                float st = l2 * in;
+                o->wheel_skid[i] = st < 0.3f ? 0.3f : st > 1.0f ? 1.0f : st;
+            }
         }
     }
     ms_anim_state(s, o);
@@ -4401,4 +4453,13 @@ void n2prop_damp(N2Prop *p, int state)
         b->gravity = 0;
         body_refresh(b);
     } else b->gravity = 9.8f;
+}
+
+/* sound: an MW / Carbon sim car's engine IDLE and RED_LINE, the range of the
+   sound's rpm pct (MW EAX_CarState GetRPMPct); 0 for UG2 cars */
+int n2sim_snd_range(const N2Sim *s, float *idle, float *red)
+{
+    if (!s || !s->ms) return 0;
+    *idle = msim_GetMinRPM(s->ms); *red = msim_GetRedline(s->ms);
+    return *red > *idle + 1.0f;
 }
