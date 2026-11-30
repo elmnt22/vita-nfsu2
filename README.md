@@ -120,7 +120,7 @@ Disclosure: Whilst I know a bit of programming and coding, I used AI to help acc
 - About **1.7 GB** free on the memory card for the game data, plus a few
   dozen MB the game adds for its own caches.
 - For the World Expansion only: about **1.8 GB** more for the cities and
-  **850 MB** for the add-on cars, and your own PC copy
+  up to **920 MB** for the add-on cars, and your own PC copy
   of **Need for Speed Most Wanted (2005)** and/or **Need for Speed Carbon**
   (see [World Expansion](#world-expansion-rockport-and-palmont)).
 - For trophies only: the **[NoTrpDrm](https://github.com/Yoti/psv_notrpdrm)**
@@ -289,8 +289,9 @@ Carbon's pursuit knockout events.
   repository or the VPK; you copy the files from your own install.
 - About **1.8 GB** more on the memory card for both cities (the game files
   themselves; nothing is converted).
-- For the add-on cars: about **850 MB** more for both games (about 610 MB of
-  game files plus about 240 MB the game prepares from them once).
+- For the add-on cars: about **850 MB** more for both games with the Prep
+  Tool (about 610 MB of game files plus about 240 MB the game prepares from
+  them once), or about **920 MB** if you copy the folders by hand.
 
 ### Setting it up
 
@@ -356,27 +357,66 @@ Underground 2's handling, using each car's own stats. As opponents, they only
 race in their own game's city. Your liveries are kept in separate files next
 to your save, so the save format doesn't change.
 
-The Prep Tool's **World Expansion too** sends the cars along with the cities.
-To hide them again, untick **World Expansion: Cars** in [Settings](#settings).
+As with the cities, nothing is converted on the PC. Pick one of the two ways
+below; both put the car files in the same place, next to the cities' files.
 
-#### Copying the cars by hand
+#### Option A: copy the cars yourself (no PC tool)
 
-To copy the cars yourself instead, copy these from your PC install
-into the same `ux0:data/NFSU2/expansion/mw/` or `.../carbon/` folder,
-keeping the folders. Copy each car folder whole, but only the folders named
-here: the full `CARS` folders are much bigger (about 370 MB for Most Wanted
-and 1.25 GB for Carbon).
+1. Connect the Vita: in VitaShell press **START** and pick **USB** (or press
+   **SELECT** for FTP).
+2. From your Most Wanted install, copy these into
+   `ux0:data/NFSU2/expansion/mw/`, keeping the folders (about 250 MB):
+   - `GLOBAL\GLOBALB.BUN` and `FRONTEND\FrontB.lzc`
+   - the folders `CARS\PLATES`, `SOUND\ENGINE`, `SOUND\MIXMAPS`,
+     `SOUND\SHIFTING` and `SOUND\TURBO`, whole
+   - these car folders from `CARS`, whole: `911GT2`, `911TURBO`, `997S`,
+     `A4`, `BMWM3`, `BMWM3GTR`, `BMWM3GTRE46`, `CAMARO`, `CARRERAGT`,
+     `CAYMANS`, `CLIO`, `CLK500`, `COBALTSS`, `CORVETTE`, `CORVETTEC6R`,
+     `CTS`, `DB9`, `ECLIPSEGT`, `ELISE`, `FORDGT`, `GALLARDO`, `GTI`,
+     `IMPREZAWRX`, `MONARO`, `MURCIELAGO`, `PUNTO`, `RX8SPEEDT`, `SL500`,
+     `SL65`, `SLR`, `VIPER`
+   - for liveries: `CARS\TEXTURES.BIN` and `LANGUAGES\English.bin`
+3. From your Carbon install, copy these into
+   `ux0:data/NFSU2/expansion/carbon/`, keeping the folders (about 430 MB):
+   - `GLOBAL\GLOBALB.BUN`, `GLOBAL\InGameA.bun` and `FRONTEND\FRONTB1.BUN`
+   - the folders `CARS\PLATES`, `SOUND\ENGINE`, `SOUND\MIXMAPS`,
+     `SOUND\SHIFTING` and `SOUND\TURBO`, whole
+   - these car folders from `CARS`, whole: `300C`, `997GT3RS`, `997TT`,
+     `BRERA`, `CAMARON`, `CCX`, `CHALLENGER71`, `CHALLENGERN`, `CHARGER06`,
+     `CHARGER69`, `CHEVELLE`, `CORVETTEZ06`, `CUDA`, `EUROPA`, `JAGUARXK`,
+     `LANCEREVO9`, `MAZDASPEED3`, `MR2`, `MURCIELAGO640`, `MUSTANGSHLBYN`,
+     `MUSTANGSHLBYO`, `R32`, `R8`, `ROADRUNNER`, `ZONDA`
+   - for liveries: `CARS\VINYLS\VINYLS.BIN`,
+     `CARS\PRECOMPVINYLS\PRECOMPVINYLS.BIN`, `LANGUAGES\English_Frontend.bin`
+     and `LANGUAGES\English_Global.bin`
 
-| From | Needed | Optional: liveries (vinyls, decals, preset looks) |
-|---|---|---|
-| Most Wanted | `GLOBAL\GLOBALB.BUN`, `FRONTEND\FrontB.lzc`, `CARS\PLATES`, `SOUND\ENGINE`, `SOUND\MIXMAPS`, `SOUND\SHIFTING`, `SOUND\TURBO`, and the car folders `CARS\911GT2`, `911TURBO`, `997S`, `A4`, `BMWM3`, `BMWM3GTR`, `BMWM3GTRE46`, `CAMARO`, `CARRERAGT`, `CAYMANS`, `CLIO`, `CLK500`, `COBALTSS`, `CORVETTE`, `CORVETTEC6R`, `CTS`, `DB9`, `ECLIPSEGT`, `ELISE`, `FORDGT`, `GALLARDO`, `GTI`, `IMPREZAWRX`, `MONARO`, `MURCIELAGO`, `PUNTO`, `RX8SPEEDT`, `SL500`, `SL65`, `SLR`, `VIPER` | `CARS\TEXTURES.BIN`, `LANGUAGES\English.bin` (each car's own `VINYLS.BIN` comes with its folder) |
-| Carbon | `GLOBAL\GLOBALB.BUN`, `GLOBAL\InGameA.bun`, `FRONTEND\FRONTB1.BUN`, `CARS\PLATES`, `SOUND\ENGINE`, `SOUND\MIXMAPS`, `SOUND\SHIFTING`, `SOUND\TURBO`, and the car folders `CARS\300C`, `997GT3RS`, `997TT`, `BRERA`, `CAMARON`, `CCX`, `CHALLENGER71`, `CHALLENGERN`, `CHARGER06`, `CHARGER69`, `CHEVELLE`, `CORVETTEZ06`, `CUDA`, `EUROPA`, `JAGUARXK`, `LANCEREVO9`, `MAZDASPEED3`, `MR2`, `MURCIELAGO640`, `MUSTANGSHLBYN`, `MUSTANGSHLBYO`, `R32`, `R8`, `ROADRUNNER`, `ZONDA` | `CARS\VINYLS\VINYLS.BIN`, `CARS\PRECOMPVINYLS\PRECOMPVINYLS.BIN`, `LANGUAGES\English_Frontend.bin`, `LANGUAGES\English_Global.bin` |
+   For example, the cover M3 GTR's model ends up at
+   `ux0:data/NFSU2/expansion/mw/CARS/BMWM3GTRE46/GEOMETRY.BIN`.
 
-A partial copy works. A car turns up once its folder's `GEOMETRY.BIN` is
-there, so you can copy only the cars you want. Copy the four sound folders
-whole: they hold every car's engine, gear-change and turbo sounds. Without the optional livery files, the cars only get
-paint, rims and body kits, as before. The first time the game sees a new car,
-it prepares that car once on the loading screen (shown in %).
+Only copy the car folders named here: the whole `CARS` folders are much
+bigger (about 370 MB for Most Wanted and 1.25 GB for Carbon), and the other
+cars are ones Underground 2 already has. One game is enough, and so is a
+partial copy: a car turns up once its folder's `GEOMETRY.BIN` is there, so
+you can copy only the cars you want. Keep the four sound folders whole:
+they hold every car's engine, gear-change and turbo sounds. Without the
+livery files, the cars only get paint, rims and body kits.
+
+#### Option B: with the Prep Tool
+
+In the [Prep Tool](#nfsu2-vita-prep-tool-pc), pick your Most Wanted and/or
+Carbon folder under **Optional: World Expansion** and **Send to Vita** (or
+**Copy to Memory Card...**) with **World Expansion too** ticked. It checks
+the car files against the originals and copies only the files the game
+reads (a little less than Option A) into the same folders, together with
+the cities.
+
+#### Then, on the Vita
+
+The cars turn on by themselves. The first time the game sees a new car, it
+prepares that car once on the loading screen (shown in %, about 240 MB on
+the memory card for all 56); after that they load normally. Settings shows
+which games' cars it found under **World Expansion: Cars**; untick it to
+hide the cars again.
 
 ### Good to know
 
