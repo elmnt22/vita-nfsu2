@@ -16,6 +16,14 @@ for name, g, src in re.findall(r'\{ "(\w+)",\s*CC_GAME_(MW|CARBON),\s*"(\w+)"', 
     files[gm] |= {'CARS/%s/GEOMETRY.BIN' % src, 'CARS/%s/TEXTURES.BIN' % src}
 for gm in (1, 2):
     files[gm].add('GLOBAL/GLOBALB.BUN')
+# liveries (src/livery_mw.c / livery_cb.c / livery_*db.c), each optional on the Vita: MW's per-car vinyl
+# packs, its decal art (CARS/TEXTURES.BIN) and menu strings; Carbon's shared layer library, its preset
+# textures and menu strings
+for name, g, src in re.findall(r'\{ "(\w+)",\s*CC_GAME_(MW|CARBON),\s*"(\w+)"', A):
+    if g == 'MW': files[1].add('CARS/%s/VINYLS.BIN' % src)
+files[1] |= {'CARS/TEXTURES.BIN', 'LANGUAGES/English.bin'}
+files[2] |= {'CARS/VINYLS/VINYLS.BIN', 'CARS/PRECOMPVINYLS/PRECOMPVINYLS.BIN',
+             'LANGUAGES/English_Frontend.bin', 'LANGUAGES/English_Global.bin'}
 files[1].add('FRONTEND/FrontB.lzc'); files[2].add('FRONTEND/FRONTB1.BUN')
 # each game's own licence plate model and its texture (car_mod.h n2_mod_plate, addcar.c gt_build)
 files[1].add('CARS/PLATES/GEOMETRY.BIN')

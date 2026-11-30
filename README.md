@@ -336,6 +336,26 @@ Older releases converted the cities on the PC. That is no longer needed:
 those converted files are deleted on the first boot to free the space, and
 the original files above are used instead.
 
+### Add-on cars: copying them by hand
+
+The Prep Tool's **World Expansion too** also sends the Most Wanted and
+Carbon cars. To copy them yourself instead, copy these from your PC install
+into the same `ux0:data/NFSU2/expansion/mw/` or `.../carbon/` folder,
+keeping the folders. Copy each car folder whole, but only the folders named
+here: the full `CARS` folders are much bigger (about 370 MB for Most Wanted
+and 1.25 GB for Carbon).
+
+| From | Needed | Optional: liveries (vinyls, decals, preset looks) |
+|---|---|---|
+| Most Wanted | `GLOBAL\GLOBALB.BUN`, `FRONTEND\FrontB.lzc`, `CARS\PLATES`, `SOUND\ENGINE`, `SOUND\MIXMAPS`, `SOUND\SHIFTING`, `SOUND\TURBO`, and the car folders `CARS\911GT2`, `911TURBO`, `997S`, `A4`, `BMWM3`, `BMWM3GTR`, `BMWM3GTRE46`, `CAMARO`, `CARRERAGT`, `CAYMANS`, `CLIO`, `CLK500`, `COBALTSS`, `CORVETTE`, `CORVETTEC6R`, `CTS`, `DB9`, `ECLIPSEGT`, `ELISE`, `FORDGT`, `GALLARDO`, `GTI`, `IMPREZAWRX`, `MONARO`, `MURCIELAGO`, `PUNTO`, `RX8SPEEDT`, `SL500`, `SL65`, `SLR`, `VIPER` | `CARS\TEXTURES.BIN`, `LANGUAGES\English.bin` (each car's own `VINYLS.BIN` comes with its folder) |
+| Carbon | `GLOBAL\GLOBALB.BUN`, `GLOBAL\InGameA.bun`, `FRONTEND\FRONTB1.BUN`, `CARS\PLATES`, `SOUND\ENGINE`, `SOUND\MIXMAPS`, `SOUND\SHIFTING`, `SOUND\TURBO`, and the car folders `CARS\300C`, `997GT3RS`, `997TT`, `BRERA`, `CAMARON`, `CCX`, `CHALLENGER71`, `CHALLENGERN`, `CHARGER06`, `CHARGER69`, `CHEVELLE`, `CORVETTEZ06`, `CUDA`, `EUROPA`, `JAGUARXK`, `LANCEREVO9`, `MAZDASPEED3`, `MR2`, `MURCIELAGO640`, `MUSTANGSHLBYN`, `MUSTANGSHLBYO`, `R32`, `R8`, `ROADRUNNER`, `ZONDA` | `CARS\VINYLS\VINYLS.BIN`, `CARS\PRECOMPVINYLS\PRECOMPVINYLS.BIN`, `LANGUAGES\English_Frontend.bin`, `LANGUAGES\English_Global.bin` |
+
+A partial copy works. A car turns up once its folder's `GEOMETRY.BIN` is
+there, so you can copy only the cars you want. Copy the four sound folders
+whole: they hold every car's engine, gear-change and turbo sounds. Without the optional livery files, the cars only get
+paint, rims and body kits, as before. The first time the game sees a new car,
+it prepares that car once on the loading screen (shown in %).
+
 ### Good to know
 
 - The World Expansion is **new and has had little hardware testing**. Some
