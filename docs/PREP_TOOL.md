@@ -145,7 +145,7 @@ Optional. If you own **Need for Speed Most Wanted (2005)** or **Need for Speed
 Carbon** for PC, the Prep Tool can put their cities on the Vita. Nothing is
 converted: the game plays both cities from those games' own files, so the
 tool only checks them and copies them over. You can also copy them by hand
-(see the [README](../README.md#world-expansion-rockport-and-palmont)).
+(see the [README](../README.md#world-expansion-most-wanted-and-carbon)).
 
 1. Under **Optional: World Expansion**, pick the **Most Wanted** and/or
    **Carbon** folder (the one with `TRACKS` in it). Installed copies are
