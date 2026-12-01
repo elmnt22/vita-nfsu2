@@ -276,7 +276,8 @@ typedef struct { int w, h; unsigned char *rgb; unsigned char *alpha;
 
 /* Derived draw-mode classification -- NOT a raw stored field, computed from
  * usage/blend exactly as measured (see the N2Tex comment above). */
-enum { N2_DRAW_OPAQUE = 0, N2_DRAW_CUTOUT = 1, N2_DRAW_BLEND = 2, N2_DRAW_ADD = 3 };
+enum { N2_DRAW_OPAQUE = 0, N2_DRAW_CUTOUT = 1, N2_DRAW_BLEND = 2, N2_DRAW_ADD = 3,
+       N2_DRAW_CARD = 4 /* port: an add-on car's blended card (main.c addon_tex_mode) */ };
 static int n2_tex_mode(const N2Tex *t) {
     if (t->usage == 1) return N2_DRAW_CUTOUT;
     if (t->usage == 2 && t->blend == 1) return N2_DRAW_BLEND;
@@ -4377,8 +4378,13 @@ static int n2_load_car_tex_by_key(const unsigned char *d, long len, uint32_t key
         h[0x20] = (unsigned char)cw; h[0x21] = (unsigned char)(cw >> 8);
         h[0x22] = (unsigned char)ch; h[0x23] = (unsigned char)(ch >> 8);
         h[0x26] = raw[C+0x22];
-        if (C + 0x34 <= dec) memset(raw + C + 0x28, 0, 0xc);   /* order/usage/blend/wz: defaults */
+        /* its alpha usage / blend / depth write sit 4 bytes before UG2's too (+0x2d..+0x2f:
+           glass and badging 2 / 1 / 0 = blended, the rest 0 / 0 / 1); order left 0 */
+        unsigned char cu = C + 0x30 <= dec ? raw[C+0x2d] : 0, cbl = C + 0x30 <= dec ? raw[C+0x2e] : 0,
+                      cwz = C + 0x30 <= dec ? raw[C+0x2f] : 1;
+        if (C + 0x34 <= dec) memset(raw + C + 0x28, 0, 0xc);
         memcpy(raw + C, h, 0x28);
+        if (C + 0x34 <= dec) { raw[C+0x31] = cu; raw[C+0x32] = cbl; raw[C+0x33] = cwz; }
     } else
         n2_jdlz(d + absoff, enc, raw, dec);
     /* Exact format from the embedded texture header (independent RE), replacing

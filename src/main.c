@@ -3083,6 +3083,25 @@ static void player_shadow_give(const char *car, GLuint id) {
     g_shadow_key = car_shadow_key(car, 0); g_shadow_id = id;
 }
 
+/* An add-on (MW / Carbon) car's texture: its game's car passes alpha-test every
+   texture, so a DXT1 with clear texels (tires, grilles) cuts out whatever its flags
+   say; and a blended one (badging: usage 2 / blend 1) is a card of its own over the
+   body, blended -- not UG2's badge atlas mixed over the paint (uDecal), which showed
+   its clear texels as a square in the paint colour. DOORLINE (the panel gaps, flush
+   on the paint) stays on the decal path: it is all paint behind it. Glass and lamps
+   keep their own passes (car_alpha_part). */
+static void addon_tex_mode(const N2Tex *t, uint32_t key, char *mode) {
+    if (*mode == N2_DRAW_OPAQUE && t->dxtfmt == 1 && t->alpha) *mode = N2_DRAW_CUTOUT;
+    if (*mode == N2_DRAW_BLEND && key != 0xcc772afbu /* DOORLINE */) *mode = N2_DRAW_CARD;
+}
+/* ...and its wheels' inboard backing (INTERIOR slice) cuts out too: UG2's is black
+   past the disc, so render_wheel_mesh keeps it solid, but MW's / Carbon's is grey there
+   and drew a square behind the far wheel. draw_mode is the per-mesh override it reads. */
+static void addon_wheel_cut(N2Scene *sc, const char *car) {
+    if (!car || addcar_index(car) < 0) return;
+    for (int i = 0; i < sc->count; i++)
+        if (sc->meshes[i].car_material == N2_MAT_INTERIOR) sc->meshes[i].draw_mode = N2_DRAW_CUTOUT;
+}
 static int prepare_car_switch_(CarSwitchCandidate *candidate,
                                const char *dataroot, const char *name);
 /* SyncVisualPartsWithPhysics 0x6399d0, after every ride build: ENGINE
@@ -3356,6 +3375,7 @@ static int prepare_car_switch_(CarSwitchCandidate *candidate,
     candidate->nmesh = candidate->scene.count;
     candidate->nmk = car_markers(candidate->data, candidate->len, &candidate->scene, candidate->mk, 64);
     candidate->stock_wheel = n2_car_prepare_wheels(&candidate->scene);
+    addon_wheel_cut(&candidate->scene, name);
     candidate->gpu = upload_scene(&candidate->scene);
     if (!candidate->gpu || glGetError() != GL_NO_ERROR) {
         printf("car load %s failed: mesh upload\n", name);
@@ -3429,6 +3449,7 @@ static int prepare_car_switch_(CarSwitchCandidate *candidate,
         candidate->textures[slot] = upload_tpk_texture_to_gpu(&tex);
         candidate->alpha[slot] = tex.alpha != NULL && tex.dxtfmt != 1;
         candidate->mode[slot] = (char)n2_tex_mode(&tex);
+        if (xp) addon_tex_mode(&tex, key, &candidate->mode[slot]);
         free(tex.rgb); free(tex.alpha); free(tex.dxt);
         if (!candidate->textures[slot] || glGetError() != GL_NO_ERROR) {
             printf("car load %s failed: texture %08x upload\n", name, key);
@@ -3873,6 +3894,7 @@ static int prepare_body_kit(BodyKitCandidate *kit,
             KIT_FAIL("would drop a stock part (family %08x %s)",(unsigned)m->famkey,nm);}
     }
     kit->stock_wheel=n2_car_prepare_wheels(&kit->scene);
+    addon_wheel_cut(&kit->scene, g_kit_car);
     if(glGetError()!=GL_NO_ERROR)KIT_FAIL("GL error before upload");
     kit->gpu=upload_scene(&kit->scene);
     if(!kit->gpu || glGetError()!=GL_NO_ERROR)KIT_FAIL("GPU upload failed");
@@ -3920,6 +3942,7 @@ static int prepare_body_kit(BodyKitCandidate *kit,
         kit->keys[j]=tk;kit->textures[j]=upload_tpk_texture_to_gpu(&t);
         kit->alpha[j]=t.alpha!=NULL && t.dxtfmt!=1;
         kit->mode[j]=(char)n2_tex_mode(&t);
+        if(g_kit_car[0] && addcar_index(g_kit_car)>=0) addon_tex_mode(&t,tk,&kit->mode[j]);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
         free(t.rgb);free(t.alpha);free(t.dxt);
@@ -16019,13 +16042,17 @@ static int car_alpha_part(GLuint tex, int mode, int cat) {
     if (off < 0) off = getenv("OPENUG2_SIM_NOALPHAPART") != NULL;
     if (off) return 0;
 #endif
+    if (tex && mode == N2_DRAW_CARD)   /* an add-on car's blended card (addon_tex_mode); glass and lamps keep their own passes */
+        return cat != N2_CAR_GLASS && cat != N2_CAR_LIGHT && cat != N2_CAR_BRAKELIGHT;
     return tex && (mode == N2_DRAW_CUTOUT || mode == N2_DRAW_BLEND) &&
            cat != N2_CAR_BODY && cat != N2_CAR_MISC && cat != N2_CAR_LIGHT && cat != N2_CAR_BRAKELIGHT;
 }
 static void car_alpha_part_draw(const RProg *r, GpuMesh *m, int mode) {
+    int card = mode == N2_DRAW_CARD;   /* soft door lines / badges: blended only, no 0.5 alpha test */
+    if (card) { mode = N2_DRAW_BLEND; glUniform1f(r->uDecal, 0.0f); }   /* its own texels, not mixed over the paint */
     GLboolean blend = glIsEnabled(GL_BLEND);
     GLint src = GL_SRC_ALPHA, dst = GL_ONE_MINUS_SRC_ALPHA;
-    glUniform1f(r->uAlphaTest, 1.0f);
+    glUniform1f(r->uAlphaTest, card ? 0.0f : 1.0f);
     if (mode == N2_DRAW_BLEND) {
         glGetIntegerv(GL_BLEND_SRC_RGB, &src); glGetIntegerv(GL_BLEND_DST_RGB, &dst);
         glUniform1f(r->uTextureAlpha, 1.0f);
@@ -19480,6 +19507,7 @@ int main(int argc, char **argv) {
         }
         car_floor = car_body_floor(&car,carbb[2]);
         stock_wheel = n2_car_prepare_wheels(&car);
+        addon_wheel_cut(&car, carname);
         /* Lamp anchors were measured from indexed lens surfaces above. */
         BMARK("car step main.c:%d", __LINE__);
         cgm = upload_scene(&car); g_car_gen++;

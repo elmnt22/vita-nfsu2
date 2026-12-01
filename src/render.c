@@ -4886,7 +4886,7 @@ void render_wheel_mesh_n(const RProg *r, GpuMesh *mesh, GLuint texture, int mode
        alpha discard breaks the generated round backing into black facets.
        Keep its authored RGB (usually black) but make the backing continuous;
        TIRE and RIM retain their authored cutout textures. */
-    if (mesh->car_material == N2_MAT_INTERIOR) cut = 0;
+    if (mesh->car_material == N2_MAT_INTERIOR && !mesh->draw_mode) cut = 0;   /* an add-on car's cuts (main.c addon_wheel_cut) */
     glBindTexture(GL_TEXTURE_2D,texture);
 #ifdef OPENUG2_SIM_PRE_H
     {   /* test aid (OPENUG2_WHEELCENSUS=1): each cutout wheel slice's texels under
