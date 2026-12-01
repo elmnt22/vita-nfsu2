@@ -119,8 +119,9 @@ Disclosure: Whilst I know a bit of programming and coding, I used AI to help acc
   have it yet, extract it with **ShaRKBR33D**.
 - About **1.7 GB** free on the memory card for the game data, plus a few
   dozen MB the game adds for its own caches.
-- For the World Expansion only: about **1.8 GB** more for the cities and
-  up to **920 MB** for the add-on cars, and your own PC copy
+- For the World Expansion only: up to about **3.8 GB** more for both
+  games' cities and cars copied as whole folders (about 2.5 GB with the
+  Prep Tool), and your own PC copy
   of **Need for Speed Most Wanted (2005)** and/or **Need for Speed Carbon**
   (see [World Expansion](#world-expansion-most-wanted-and-carbon)).
 - For trophies only: the **[NoTrpDrm](https://github.com/Yoti/psv_notrpdrm)**
@@ -263,8 +264,7 @@ sent or copied to `ux0:data/NFSU2/profiles` with the rest. Load it from the
 
 The World Expansion is optional. If you own **Need for Speed Most Wanted
 (2005)** and/or **Need for Speed Carbon** for PC, their files add two
-things to Underground 2. The two parts work on their own, and one game is
-enough:
+things to Underground 2. One game is enough:
 
 | Part | What you get | Switch in [Settings](#settings) |
 |---|---|---|
@@ -272,24 +272,91 @@ enough:
 | [Cars](#cars-56-add-on-cars) | **56 cars** Underground 2 doesn't have: 31 from Most Wanted, 25 from Carbon | **World Expansion: Cars** |
 
 **No data from those games is included** in this repository or the VPK; you
-copy the files from your own install. Nothing is converted on the PC: the
-game reads the original files.
+copy the files from your own install. Nothing is converted on the PC.
 
-### What you need
+### Copying the files
 
-- Your own PC copy of **Most Wanted (2005)** and/or **Carbon**.
-- Free space on the memory card:
+You copy folders from your Most Wanted / Carbon game folder (the one with
+`TRACKS`, `CARS` and `SOUND` in it) into **one folder per game** on the
+Vita:
 
-  | Part | Most Wanted | Carbon |
-  |---|---|---|
-  | Maps | about 540 MB | about 1.25 GB |
-  | Cars | about 250 MB | about 430 MB |
+| Game | Copy into |
+|---|---|
+| Most Wanted | `ux0:data/NFSU2/expansion/mw/` |
+| Carbon | `ux0:data/NFSU2/expansion/carbon/` |
 
-  The cars also need about 240 MB more, which the game prepares from them
-  once.
-- A way to copy the files: **VitaShell** (by hand) or the
-  [Prep Tool](#nfsu2-vita-prep-tool-pc). Both put the files in the same
-  place.
+#### The easy way: copy whole folders (VitaShell)
+
+1. Connect the Vita: in VitaShell press **START** and pick **USB** (or press
+   **SELECT** for FTP).
+2. On the memory card, make the folder `data/NFSU2/expansion/mw` (Most
+   Wanted) and/or `data/NFSU2/expansion/carbon` (Carbon).
+3. From the game folder, copy these **whole folders** into it:
+
+   | Folder | For |
+   |---|---|
+   | `TRACKS` | Maps |
+   | `GLOBAL` | Maps and Cars |
+   | `CARS` | Cars |
+   | `FRONTEND` | Cars |
+   | `LANGUAGES` | Cars |
+   | `SOUND` → **only** `ENGINE`, `MIXMAPS`, `SHIFTING` and `TURBO` | Cars |
+
+   For `SOUND`, make an empty `SOUND` folder on the Vita and copy just
+   those four folders into it. The rest of `SOUND` is about 1 GB of music
+   and speech the port doesn't use.
+4. Check: you should now have, for example,
+   `ux0:data/NFSU2/expansion/mw/TRACKS/STREAML2RA.BUN` and
+   `ux0:data/NFSU2/expansion/mw/CARS/BMWM3GTRE46/GEOMETRY.BIN`.
+
+That's all. Only want the maps? Copy just `TRACKS` and `GLOBAL`. Only want
+the cars? Skip `TRACKS`. Space this takes on the memory card:
+
+| | Most Wanted | Carbon |
+|---|---|---|
+| Maps and cars | about 1.1 GB | about 2.7 GB |
+| Maps only | about 650 MB | about 1.3 GB |
+
+Extra files the game doesn't need are simply ignored. The cars also need
+about 240 MB more, which the game prepares from them once.
+
+#### The small way: the Prep Tool
+
+The [Prep Tool](#nfsu2-vita-prep-tool-pc) copies only the files the game
+reads, so it takes less space (about 790 MB for Most Wanted and 1.7 GB for
+Carbon), and it checks them against the originals first.
+
+1. Under **Optional: World Expansion**, pick your Most Wanted and/or Carbon
+   folder. Installed copies are found by themselves. Leave a box empty to
+   skip that game.
+2. Tick **Maps**, **Cars** or both.
+3. **Send to Vita** or **Copy to Memory Card...**. Files already there are
+   skipped. (**Check Game Files** runs the check on its own.)
+
+<details>
+<summary>The exact files, to copy by hand with as little space as the Prep Tool</summary>
+
+| What | From Most Wanted | From Carbon |
+|---|---|---|
+| Maps: city (required) | `TRACKS\STREAML2RA.BUN`, `TRACKS\L2RA.BUN` | `TRACKS\STREAML5RA.BUN`, `TRACKS\L5RA.BUN` |
+| Maps: race events | `GLOBAL\gameplay.bin` | `GLOBAL\gameplay.bin` |
+| Maps: minimap, scenery | `TRACKS\L2RA\MINI_MAP.BIN`, `TRACKS\PrecullerBooBooScript.hoo` | not needed |
+| Cars: game data | `GLOBAL\GLOBALB.BUN`, `FRONTEND\FrontB.lzc` | `GLOBAL\GLOBALB.BUN`, `GLOBAL\InGameA.bun`, `FRONTEND\FRONTB1.BUN` |
+| Cars: sounds and plates (whole folders) | `CARS\PLATES`, `SOUND\ENGINE`, `SOUND\MIXMAPS`, `SOUND\SHIFTING`, `SOUND\TURBO` | the same five folders |
+| Cars: car folders in `CARS` (whole folders) | `911GT2`, `911TURBO`, `997S`, `A4`, `BMWM3`, `BMWM3GTR`, `BMWM3GTRE46`, `CAMARO`, `CARRERAGT`, `CAYMANS`, `CLIO`, `CLK500`, `COBALTSS`, `CORVETTE`, `CORVETTEC6R`, `CTS`, `DB9`, `ECLIPSEGT`, `ELISE`, `FORDGT`, `GALLARDO`, `GTI`, `IMPREZAWRX`, `MONARO`, `MURCIELAGO`, `PUNTO`, `RX8SPEEDT`, `SL500`, `SL65`, `SLR`, `VIPER` (31) | `300C`, `997GT3RS`, `997TT`, `BRERA`, `CAMARON`, `CCX`, `CHALLENGER71`, `CHALLENGERN`, `CHARGER06`, `CHARGER69`, `CHEVELLE`, `CORVETTEZ06`, `CUDA`, `EUROPA`, `JAGUARXK`, `LANCEREVO9`, `MAZDASPEED3`, `MR2`, `MURCIELAGO640`, `MUSTANGSHLBYN`, `MUSTANGSHLBYO`, `R32`, `R8`, `ROADRUNNER`, `ZONDA` (25) |
+| Cars: liveries | `CARS\TEXTURES.BIN`, `LANGUAGES\English.bin` | `CARS\VINYLS\VINYLS.BIN`, `CARS\PRECOMPVINYLS\PRECOMPVINYLS.BIN`, `LANGUAGES\English_Frontend.bin`, `LANGUAGES\English_Global.bin` |
+| Size | about 540 MB maps + 250 MB cars | about 1.25 GB maps + 430 MB cars |
+
+- The two `.BUN` files of a city are required; without `gameplay.bin` it
+  has no race events; without Rockport's `MINI_MAP.BIN` it has no minimap,
+  and without `PrecullerBooBooScript.hoo` a few spots may lose scenery for
+  a moment.
+- A car turns up once its folder's `GEOMETRY.BIN` is there, so you can copy
+  only the cars you want. Keep the sound folders whole: they hold every
+  car's engine, gear-change and turbo sounds.
+- Without the livery files, the cars only get paint, rims and body kits.
+
+</details>
 
 ### Maps: Rockport and Palmont
 
@@ -311,37 +378,6 @@ Both cities play by Underground 2's rules. Each one has:
 Not included: cops, heat and pursuits (Underground 2 has none), and
 Carbon's pursuit knockout events.
 
-#### Copy by hand (VitaShell)
-
-1. Connect the Vita: in VitaShell press **START** and pick **USB** (or press
-   **SELECT** for FTP).
-2. Copy these from your PC installs to the memory card, keeping the folders:
-
-   | What | From Most Wanted | From Carbon |
-   |---|---|---|
-   | To the Vita | `ux0:data/NFSU2/expansion/mw/` | `ux0:data/NFSU2/expansion/carbon/` |
-   | City (required) | `TRACKS\STREAML2RA.BUN`, `TRACKS\L2RA.BUN` | `TRACKS\STREAML5RA.BUN`, `TRACKS\L5RA.BUN` |
-   | Race events | `GLOBAL\gameplay.bin` | `GLOBAL\gameplay.bin` |
-   | Minimap and scenery | `TRACKS\L2RA\MINI_MAP.BIN`, `TRACKS\PrecullerBooBooScript.hoo` | not needed |
-   | Size | about 540 MB | about 1.25 GB |
-
-   For example, Rockport's stream ends up at
-   `ux0:data/NFSU2/expansion/mw/TRACKS/STREAML2RA.BUN`.
-
-#### With the Prep Tool
-
-1. In the [Prep Tool](#nfsu2-vita-prep-tool-pc), under **Optional: World
-   Expansion**, pick your Most Wanted and/or Carbon folder (the one with
-   `TRACKS` in it). Installed copies are found by themselves. Leave a box
-   empty to skip that game. Each city shows **Ready to send** when its files
-   are there.
-2. Tick **Maps: Rockport and Palmont** (untick **Cars** if you only want
-   the maps).
-3. **Send to Vita** or **Copy to Memory Card...**. It checks the files
-   against the originals, copies the same files as by hand into the same
-   folders, and skips files already there. (**Check Game Files** runs the
-   check on its own.)
-
 #### On the Vita
 
 The game finds the files by itself and turns **World Expansion: Maps** on.
@@ -351,14 +387,8 @@ roads, collision and events (shown in % on the loading screen); later trips
 load normally. Untick **World Expansion: Maps** in [Settings](#settings) to
 hide the cities again. Your Underground 2 career is untouched either way.
 
-#### Which files matter
-
-- The two `.BUN` files of a city are required.
-- Without `gameplay.bin`, a city has no race events.
-- Without Rockport's `MINI_MAP.BIN` it has no minimap, and without
-  `PrecullerBooBooScript.hoo` a few spots may lose scenery for a moment.
-- Older releases converted the cities on the PC. Those converted files are
-  deleted on the first boot to free the space.
+Older releases converted the cities on the PC. Those converted files are
+deleted on the first boot to free the space.
 
 ### Cars: 56 add-on cars
 
@@ -378,54 +408,12 @@ hide the cities again. Your Underground 2 career is untouched either way.
   same top speed as in their own game.
 - **As opponents,** they only race in their own game's city.
 
-#### Copy by hand (VitaShell)
-
-1. Connect the Vita: in VitaShell press **START** and pick **USB** (or press
-   **SELECT** for FTP).
-2. Copy these from your PC installs to the memory card, keeping the folders.
-   Folders marked *whole* are copied with everything in them:
-
-   | What | From Most Wanted | From Carbon |
-   |---|---|---|
-   | To the Vita | `ux0:data/NFSU2/expansion/mw/` | `ux0:data/NFSU2/expansion/carbon/` |
-   | Game data (required) | `GLOBAL\GLOBALB.BUN`, `FRONTEND\FrontB.lzc` | `GLOBAL\GLOBALB.BUN`, `GLOBAL\InGameA.bun`, `FRONTEND\FRONTB1.BUN` |
-   | Sounds and plates (*whole*) | `CARS\PLATES`, `SOUND\ENGINE`, `SOUND\MIXMAPS`, `SOUND\SHIFTING`, `SOUND\TURBO` | the same five folders |
-   | Car folders in `CARS` (*whole*) | `911GT2`, `911TURBO`, `997S`, `A4`, `BMWM3`, `BMWM3GTR`, `BMWM3GTRE46`, `CAMARO`, `CARRERAGT`, `CAYMANS`, `CLIO`, `CLK500`, `COBALTSS`, `CORVETTE`, `CORVETTEC6R`, `CTS`, `DB9`, `ECLIPSEGT`, `ELISE`, `FORDGT`, `GALLARDO`, `GTI`, `IMPREZAWRX`, `MONARO`, `MURCIELAGO`, `PUNTO`, `RX8SPEEDT`, `SL500`, `SL65`, `SLR`, `VIPER` (31) | `300C`, `997GT3RS`, `997TT`, `BRERA`, `CAMARON`, `CCX`, `CHALLENGER71`, `CHALLENGERN`, `CHARGER06`, `CHARGER69`, `CHEVELLE`, `CORVETTEZ06`, `CUDA`, `EUROPA`, `JAGUARXK`, `LANCEREVO9`, `MAZDASPEED3`, `MR2`, `MURCIELAGO640`, `MUSTANGSHLBYN`, `MUSTANGSHLBYO`, `R32`, `R8`, `ROADRUNNER`, `ZONDA` (25) |
-   | Liveries | `CARS\TEXTURES.BIN`, `LANGUAGES\English.bin` | `CARS\VINYLS\VINYLS.BIN`, `CARS\PRECOMPVINYLS\PRECOMPVINYLS.BIN`, `LANGUAGES\English_Frontend.bin`, `LANGUAGES\English_Global.bin` |
-   | Size | about 250 MB | about 430 MB |
-
-   For example, the cover M3 GTR's model ends up at
-   `ux0:data/NFSU2/expansion/mw/CARS/BMWM3GTRE46/GEOMETRY.BIN`.
-
-#### With the Prep Tool
-
-1. In the [Prep Tool](#nfsu2-vita-prep-tool-pc), under **Optional: World
-   Expansion**, pick your Most Wanted and/or Carbon folder. Installed
-   copies are found by themselves. Leave a box empty to skip that game.
-2. Tick **Cars: 56 add-on cars** (untick **Maps** if you only want the
-   cars).
-3. **Send to Vita** or **Copy to Memory Card...**. It checks the car files
-   against the originals and copies only the files the game reads (a little
-   less than by hand) into the same folders, and skips files already there.
-
 #### On the Vita
 
 The game finds the cars by itself and turns **World Expansion: Cars** on.
 The first time it sees a new car, it prepares that car once on the loading
 screen (shown in %); after that it loads normally. Untick **World
 Expansion: Cars** in [Settings](#settings) to hide the cars again.
-
-#### Which files matter
-
-- The game data files are required.
-- A car turns up once its folder's `GEOMETRY.BIN` is there, so you can copy
-  only the cars you want.
-- Only copy the car folders named above: the whole `CARS` folders are much
-  bigger (about 370 MB for Most Wanted and 1.25 GB for Carbon), and the
-  other cars are ones Underground 2 already has.
-- Keep the sound folders whole: they hold every car's engine, gear-change
-  and turbo sounds.
-- Without the livery files, the cars only get paint, rims and body kits.
 
 ### Good to know
 
