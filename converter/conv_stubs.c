@@ -42,7 +42,7 @@ STUB(profile_default) STUB(profile_delete) STUB(profile_dirty)
 STUB(profile_drop_snapshot) STUB(profile_exists) STUB(profile_file) STUB(profile_list) STUB(profile_load) 
 STUB(profile_name) STUB(profile_named) STUB(profile_restore) STUB(profile_save) STUB(profile_set_name) 
 STUB(profile_snapshot) STUB(smk_is_prop) STUB(profile_xf_city) STUB(profile_xf_enter) STUB(profile_xf_leave) STUB(profile_xf_save) STUB(profile_xf_forget) STUB(profile_xf_exists) STUB(profile_has_snapshot)
-STUB(airace_ntypes) STUB(career_any_owned) STUB(career_completed_career) STUB(career_decal_brand_unlocked)
+STUB(airace_ntypes) STUB(airace_type_rec) STUB(career_any_owned) STUB(career_completed_career) STUB(career_decal_brand_unlocked)
 STUB(career_sim_find_shops) STUB(career_speech_fe) STUB(career_speech_sponsor) STUB(career_speech_sponsor_done)
 STUB(career_speech_uniques) STUB(garage_tt_request)
 /* perfparts.c's car stats (the Performance screens) */
