@@ -352,12 +352,12 @@ from Carbon (only those Underground 2 doesn't already have). They appear in
 Quick Race, the Car Shop, the garage and the career car lot, with their own
 body kits, rims, paint, engine sounds and liveries: each game's own vinyls,
 colours and decals, and preset looks such as Most Wanted's cover M3 GTR. The
-presets are also offered as variants at Quick Race car select. With this many
-cars, press **Triangle** at car select for a list of brands to jump to. They drive on
-Underground 2's handling, using each car's own stats, and reach the same top
-speed as in their own game. As opponents, they only
-race in their own game's city. Your liveries are kept in separate files next
-to your save, so the save format doesn't change.
+presets are also offered as variants at Quick Race car select. With this
+many cars, press **Triangle** at car select for a list of brands to jump to.
+They drive on Underground 2's handling, using each car's own stats, and reach
+the same top speed as in their own game. As opponents, they only race in
+their own game's city. Your liveries are kept in separate files next to your
+save, so the save format doesn't change.
 
 As with the cities, nothing is converted on the PC. Pick one of the two ways
 below; both put the car files in the same place, next to the cities' files.
@@ -366,31 +366,17 @@ below; both put the car files in the same place, next to the cities' files.
 
 1. Connect the Vita: in VitaShell press **START** and pick **USB** (or press
    **SELECT** for FTP).
-2. From your Most Wanted install, copy these into
-   `ux0:data/NFSU2/expansion/mw/`, keeping the folders (about 250 MB):
-   - `GLOBAL\GLOBALB.BUN` and `FRONTEND\FrontB.lzc`
-   - the folders `CARS\PLATES`, `SOUND\ENGINE`, `SOUND\MIXMAPS`,
-     `SOUND\SHIFTING` and `SOUND\TURBO`, whole
-   - these car folders from `CARS`, whole: `911GT2`, `911TURBO`, `997S`,
-     `A4`, `BMWM3`, `BMWM3GTR`, `BMWM3GTRE46`, `CAMARO`, `CARRERAGT`,
-     `CAYMANS`, `CLIO`, `CLK500`, `COBALTSS`, `CORVETTE`, `CORVETTEC6R`,
-     `CTS`, `DB9`, `ECLIPSEGT`, `ELISE`, `FORDGT`, `GALLARDO`, `GTI`,
-     `IMPREZAWRX`, `MONARO`, `MURCIELAGO`, `PUNTO`, `RX8SPEEDT`, `SL500`,
-     `SL65`, `SLR`, `VIPER`
-   - for liveries: `CARS\TEXTURES.BIN` and `LANGUAGES\English.bin`
-3. From your Carbon install, copy these into
-   `ux0:data/NFSU2/expansion/carbon/`, keeping the folders (about 430 MB):
-   - `GLOBAL\GLOBALB.BUN`, `GLOBAL\InGameA.bun` and `FRONTEND\FRONTB1.BUN`
-   - the folders `CARS\PLATES`, `SOUND\ENGINE`, `SOUND\MIXMAPS`,
-     `SOUND\SHIFTING` and `SOUND\TURBO`, whole
-   - these car folders from `CARS`, whole: `300C`, `997GT3RS`, `997TT`,
-     `BRERA`, `CAMARON`, `CCX`, `CHALLENGER71`, `CHALLENGERN`, `CHARGER06`,
-     `CHARGER69`, `CHEVELLE`, `CORVETTEZ06`, `CUDA`, `EUROPA`, `JAGUARXK`,
-     `LANCEREVO9`, `MAZDASPEED3`, `MR2`, `MURCIELAGO640`, `MUSTANGSHLBYN`,
-     `MUSTANGSHLBYO`, `R32`, `R8`, `ROADRUNNER`, `ZONDA`
-   - for liveries: `CARS\VINYLS\VINYLS.BIN`,
-     `CARS\PRECOMPVINYLS\PRECOMPVINYLS.BIN`, `LANGUAGES\English_Frontend.bin`
-     and `LANGUAGES\English_Global.bin`
+2. Copy these from your PC installs to the memory card, keeping the folders.
+   Folders marked *whole* are copied with everything in them:
+
+   | What | From Most Wanted | From Carbon |
+   |---|---|---|
+   | To the Vita | `ux0:data/NFSU2/expansion/mw/` | `ux0:data/NFSU2/expansion/carbon/` |
+   | Game data | `GLOBAL\GLOBALB.BUN`, `FRONTEND\FrontB.lzc` | `GLOBAL\GLOBALB.BUN`, `GLOBAL\InGameA.bun`, `FRONTEND\FRONTB1.BUN` |
+   | Sounds and plates (*whole*) | `CARS\PLATES`, `SOUND\ENGINE`, `SOUND\MIXMAPS`, `SOUND\SHIFTING`, `SOUND\TURBO` | the same five folders |
+   | Car folders in `CARS` (*whole*) | `911GT2`, `911TURBO`, `997S`, `A4`, `BMWM3`, `BMWM3GTR`, `BMWM3GTRE46`, `CAMARO`, `CARRERAGT`, `CAYMANS`, `CLIO`, `CLK500`, `COBALTSS`, `CORVETTE`, `CORVETTEC6R`, `CTS`, `DB9`, `ECLIPSEGT`, `ELISE`, `FORDGT`, `GALLARDO`, `GTI`, `IMPREZAWRX`, `MONARO`, `MURCIELAGO`, `PUNTO`, `RX8SPEEDT`, `SL500`, `SL65`, `SLR`, `VIPER` (31) | `300C`, `997GT3RS`, `997TT`, `BRERA`, `CAMARON`, `CCX`, `CHALLENGER71`, `CHALLENGERN`, `CHARGER06`, `CHARGER69`, `CHEVELLE`, `CORVETTEZ06`, `CUDA`, `EUROPA`, `JAGUARXK`, `LANCEREVO9`, `MAZDASPEED3`, `MR2`, `MURCIELAGO640`, `MUSTANGSHLBYN`, `MUSTANGSHLBYO`, `R32`, `R8`, `ROADRUNNER`, `ZONDA` (25) |
+   | Liveries | `CARS\TEXTURES.BIN`, `LANGUAGES\English.bin` | `CARS\VINYLS\VINYLS.BIN`, `CARS\PRECOMPVINYLS\PRECOMPVINYLS.BIN`, `LANGUAGES\English_Frontend.bin`, `LANGUAGES\English_Global.bin` |
+   | Size | about 250 MB | about 430 MB |
 
    For example, the cover M3 GTR's model ends up at
    `ux0:data/NFSU2/expansion/mw/CARS/BMWM3GTRE46/GEOMETRY.BIN`.
