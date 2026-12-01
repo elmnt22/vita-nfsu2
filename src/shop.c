@@ -702,6 +702,10 @@ struct Shop {
     float map_wait; int map_ev, map_want; GLuint map_tex; float map_alpha;
     ShopCar cars[QR_MAX_CARS]; int ncars;
     short qr_car_list[QR_MAX_CARS]; int qr_ncar, qr_car_sel, qr_filter;
+    /* port (user 11-30): the car selects' brand list (Triangle) and the brand each keeps ("" all) */
+    FengAnim *cbr_anim; int cbr_on, cbr_n, cbr_sel, cbr_top;
+    char cbr_make[64][24], cbr_name[64][32];
+    char qr_make[24], lot_make[24]; int lot_filter;
     char qr_car_cur[80];       /* the car select's car: "<folder>", "<folder>#<slot>" a tuned one (F2.4), "<folder>@<preset>" a livery variant (L4b) */
     int qr_del;                /* F2.4: a tuned slot + 1 deleted, for shop_poll */
     int qr_car_pending; float qr_car_debounce;
@@ -3116,6 +3120,7 @@ void shop_loading(Shop *s) {
 /* The quick race settings live in the profile (0x83aab4) for the session:
    kept here across front end openings. */
 static QrSet g_qr_set[QR_NTYPE]; static int g_qr_set_ok, g_qr_mode_sel, g_qr_filter;
+static char g_qr_make[24];   /* port: the car select's brand, kept like g_qr_filter */
 /* the Car Shop was opened from the Quick Race car select's Square (BeginCarCustomize
    entry 2): CalcPrevScreenFromChooseCustomizeCategory 80160ac0 sends entries 2 / 3
    back to UI_QRCarSelect.fng, entry 2 in game mode 2 (Quick Race) */
@@ -3138,6 +3143,7 @@ void shop_front_end(Shop *s) {
     else qr_defaults(s);
     s->qr_mode.sel = g_qr_mode_sel; s->qr_mode.scroll = (float)g_qr_mode_sel;
     s->qr_filter = g_qr_filter;
+    snprintf(s->qr_make, sizeof s->qr_make, "%s", g_qr_make);
 }
 
 void shop_main_menu(Shop *s) {
@@ -8213,22 +8219,31 @@ static void qr_car_out(const Shop *s, ShopAction *a) {
     a->slot = s->screen != SC_QR_CAR ? -2 : h ? atoi(h + 1) : -1;
     snprintf(a->livery, sizeof a->livery, "%s", v && !h && a->slot != -2 ? v + 1 : "");
 }
-/* the car select's list under the filter (0x4e22e0 / 0x4eed10, no sort) */
+/* the car select's filter (GetCarFiltered) and unlock test for one car */
+static int qr_car_ok(const Shop *s, int i) {
+    int fid = k_qr_filters[s->qr_filter].id;
+    /* GetCarFiltered: filter 2 the tuned cars (My Cars), 1 the stock cars, 3 both */
+    if (fid == 2 && s->cars[i].slot < 0) return 0;
+    if (fid == 1 && s->cars[i].slot >= 0) return 0;
+    /* 0x4e22e0: UnlockSystem::IsCarUnlocked(GetUnlockFilter 1) 0x534180 --
+       a stock car the profile's career has not unlocked is left out (a
+       customized one, "My Cars", always passes) */
+    if (s->cars[i].slot < 0 && !career_qr_car_unlocked(airace_type_of(s->cars[i].folder))) return 0;
+    return 1;
+}
+/* the car select's list under the filter (0x4e22e0 / 0x4eed10, no sort); port: only the
+   chosen brand's cars when one is picked (a brand the filter leaves empty is dropped) */
 static void qr_build_cars(Shop *s) {
-    int fid = k_qr_filters[s->qr_filter].id, n = 0, sel = 0;
+    int n = 0, sel = 0;
     for (int i = 0; i < s->ncars && n < QR_MAX_CARS; i++) {
-        /* GetCarFiltered: filter 2 the tuned cars (My Cars), 1 the stock cars, 3 both */
-        if (fid == 2 && s->cars[i].slot < 0) continue;
-        if (fid == 1 && s->cars[i].slot >= 0) continue;
-        /* 0x4e22e0: UnlockSystem::IsCarUnlocked(GetUnlockFilter 1) 0x534180 --
-           a stock car the profile's career has not unlocked is left out (a
-           customized one, "My Cars", always passes) */
-        if (s->cars[i].slot < 0 && !career_qr_car_unlocked(airace_type_of(s->cars[i].folder))) continue;
+        if (!qr_car_ok(s, i)) continue;
+        if (s->qr_make[0] && strcmp(s->cars[i].make, s->qr_make)) continue;
         char id[80]; qr_car_id(&s->cars[i], id, sizeof id);
         if (!strcmp(id, s->qr_car_cur)) sel = n;
         s->qr_car_list[n++] = (short)i;
     }
     s->qr_ncar = n; s->qr_car_sel = sel;
+    if (!n && s->qr_make[0]) { s->qr_make[0] = 0; g_qr_make[0] = 0; qr_build_cars(s); }
 }
 
 void garage_tt_request(int what, int dir);   /* main.c: the garage turntable */
@@ -9477,21 +9492,44 @@ static void lot_show(Shop *s, int delay) {
 /* BuildCarList 800d47d4: filter 1 the stock cars (career_lot_cars), 4 the
    career slots that hold a car (an empty or locked slot has no car type and
    fails IsCarAvailableInShop); the first entry current */
-static void lot_build(Shop *s, int filter) {
-    memset(s->lot, 0, sizeof s->lot);
-    s->lot_n = 0; s->lot_sel = 0;
+static int lot_collect(int filter, int *ty, uint32_t *hd) {
+    int m = 0;
     if (filter == 1) {
         int t[QR_MAX_CARS], n = career_lot_cars(t, QR_MAX_CARS);
-        for (int i = 0; i < n; i++) { s->lot[s->lot_n].type = t[i]; s->lot[s->lot_n++].handle = career_stock_handle(t[i]); }
+        for (int i = 0; i < n; i++) { ty[m] = t[i]; hd[m++] = career_stock_handle(t[i]); }
     } else {
-        for (int i = 0; i < CAREER_NSLOTS && s->lot_n < QR_MAX_CARS; i++) {
+        for (int i = 0; i < CAREER_NSLOTS && m < QR_MAX_CARS; i++) {
             const CareerCar *c = career_car_slot(i);
             if (!c || !c->has || c->type < 0 || !career_stock_handle(c->type) || !career_car_in_region(c->type) ||
                 (career_car_on_disc && !career_car_on_disc(c->type)) || !career_car_unlocked(c->type)) continue;
-            s->lot[s->lot_n].type = c->type; s->lot[s->lot_n++].handle = c->handle;
+            ty[m] = c->type; hd[m++] = c->handle;
         }
     }
-    printf("car lot: %d %s cars\n", s->lot_n, filter == 1 ? "stock" : "career");
+    return m;
+}
+/* a car type's make (record +0xc0) */
+static const char *type_make(int type) {
+    static char mk[24];
+    const unsigned char *rec = type >= 0 ? airace_type_rec(type) : NULL;
+    int k = 0;
+    for (; rec && k < (int)sizeof mk - 1 && rec[0xc0 + k]; k++) mk[k] = (char)rec[0xc0 + k];
+    mk[k] = 0;
+    return mk;
+}
+static void lot_build(Shop *s, int filter) {
+    memset(s->lot, 0, sizeof s->lot);
+    s->lot_n = 0; s->lot_sel = 0; s->lot_filter = filter;
+    int ty[QR_MAX_CARS]; uint32_t hd[QR_MAX_CARS];
+    int n = lot_collect(filter, ty, hd);
+    for (int pass = 0; pass < 2 && !s->lot_n; pass++) {   /* port: the chosen brand's cars; none -> all */
+        if (pass) s->lot_make[0] = 0;
+        for (int i = 0; i < n; i++) {
+            if (s->lot_make[0] && strcmp(type_make(ty[i]), s->lot_make)) continue;
+            s->lot[s->lot_n].type = ty[i]; s->lot[s->lot_n++].handle = hd[i];
+        }
+        if (!s->lot_make[0]) break;
+    }
+    printf("car lot: %d %s cars%s%s\n", s->lot_n, filter == 1 ? "stock" : "career", s->lot_make[0] ? ", brand " : "", s->lot_make);
     lot_show(s, 0);
 }
 /* RefreshHeader 800d45f4: the logos and sliders of the current car, the
@@ -10335,7 +10373,7 @@ static void mview_input(Shop *s, int key) {
    (stage-0 stock cars into the empty slot, free), CARLOT01's scene */
 static void xf_lot_enter(Shop *s) {
     s->front_end = 1;
-    s->lot_bar = 1; s->lot_new = 0;
+    s->lot_bar = 1; s->lot_new = 0; s->lot_make[0] = 0; s->cbr_on = 0;
     lot_build(s, 1);
     career_slot_counts(&s->lot_unlocked, &s->lot_empty);
     lot_refresh(s);
@@ -10362,7 +10400,7 @@ int shop_career_shop(Shop *s, const unsigned char *shop) {
     s->front_end = 1;
     /* the constructor: Setup (BuildCarList(1), InitUnlockedAndEmptySlots,
        RefreshHeader), then the first state */
-    s->lot_bar = 1; s->lot_new = 0;
+    s->lot_bar = 1; s->lot_new = 0; s->lot_make[0] = 0; s->cbr_on = 0;
     lot_build(s, 1);
     career_slot_counts(&s->lot_unlocked, &s->lot_empty);
     lot_refresh(s);
@@ -11196,6 +11234,11 @@ static void help_open(Shop *s) {
         }
         q = *e ? e + 1 : e;
     }
+    if ((s->screen == SC_QR_CAR || s->screen == SC_CAREER_LOT) && n + 64 < (int)sizeof out) {   /* port: the brand list */
+        n += snprintf(out + n, sizeof out - (size_t)n, "%s$PORT_PAD_TRIANGLE$ $ICON_SPACER$  %s", n ? "^" : "",
+                      str_get(s, hash_more(0xffffffffu, "UI_SELECT_BRAND")));
+        lines++;
+    }
     out[n] = 0;
     if (!n) return;
     snprintf(s->dlg_text, sizeof s->dlg_text, "%s", out);
@@ -11203,9 +11246,128 @@ static void help_open(Shop *s) {
     dialog_text(s, lines > 4 ? PK_HELP_M : PK_HELP_S, 1, s->dlg_text, DA_NONE, 0, 0);
 }
 
+/* ------------------------------------------------- port: the brand list
+   (user 11-30, not in the original: its car select held ~30 cars, the add-on
+   cars make it ~90). Triangle on the Quick Race / Customize car select or the
+   career car lot opens MC_List's rows titled "Select Brand" (UI_SELECT_BRAND):
+   "All Cars" first, then the makes of the cars the screen's filter shows, A-Z
+   by name; a pick keeps only that make's cars (left / right as before). The
+   name: the game's label for the make (NISSAN ..), else this table, else the
+   word in title case. */
+static void make_label(const Shop *s, const char *make, char *out, size_t cap) {
+    static const struct { const char *k, *v; } t[] = {
+        { "ALFAROMEO", "Alfa Romeo" }, { "ASTONMARTIN", "Aston Martin" }, { "MERCEDES", "Mercedes-Benz" },
+        { "BMW", "BMW" }, { "GMC", "GMC" }, { "VW", "Volkswagen" } };
+    for (int i = 0; i < NELEM(t); i++) if (!strcmp(make, t[i].k)) { snprintf(out, cap, "%s", t[i].v); return; }
+    const char *g = str_get(s, hash_more(0xffffffffu, make));
+    if (*g && strcmp(g, make)) { snprintf(out, cap, "%s", g); return; }
+    size_t k = 0;
+    for (; make[k] && k + 1 < cap; k++) out[k] = (char)(k ? tolower((unsigned char)make[k]) : make[k]);
+    out[k] = 0;
+}
+static int name_cmp(const char *a, const char *b) {
+    for (; *a && tolower((unsigned char)*a) == tolower((unsigned char)*b); a++, b++) {}
+    return tolower((unsigned char)*a) - tolower((unsigned char)*b);
+}
+static void cbr_add(Shop *s, const char *make) {
+    if (!make || !make[0] || s->cbr_n >= (int)NELEM(s->cbr_make)) return;
+    for (int i = 1; i < s->cbr_n; i++) if (!strcmp(s->cbr_make[i], make)) return;
+    snprintf(s->cbr_make[s->cbr_n], sizeof s->cbr_make[0], "%s", make);
+    make_label(s, make, s->cbr_name[s->cbr_n], sizeof s->cbr_name[0]);
+    s->cbr_n++;
+}
+static void cbr_scripts(Shop *s, int restart) {
+    FengAnim *a = s->cbr_anim;
+    const FengPackage *pk = s->pk[PK_MC_LIST];
+    if (!a || !pk) return;
+    uint32_t hl = feng_hash_upper("Highlight"), un = feng_hash_upper("UnHighlight");
+    static const int parts[3] = { QP_NAME, QP_DATA, QP_BACK };
+    for (int r = 0; r < MCL_ROWS; r++) {
+        int used = s->cbr_top + r < s->cbr_n, cur = s->cbr_top + r == s->cbr_sel;
+        for (int k = 0; k < 3; k++) {
+            int o = qr_pool(pk, parts[k], r + 1);
+            if (o < 0) continue;
+            feng_anim_hide(a, o, !used);
+            if (used) feng_anim_set(a, o, cur ? hl : un, restart);
+        }
+    }
+    int o;
+    if ((o = feng_find(pk, 0x444969fdu)) >= 0) feng_anim_hide(a, o, s->cbr_top == 0);
+    if ((o = feng_find(pk, 0x444969feu)) >= 0) feng_anim_hide(a, o, s->cbr_top + MCL_ROWS >= s->cbr_n);
+    if ((o = feng_find(pk, O_SCROLL_TAB)) >= 0) feng_anim_hide(a, o, s->cbr_n <= MCL_ROWS);
+}
+static void cbr_open(Shop *s) {
+    const FengPackage *pk = s->pk[PK_MC_LIST];
+    if (!pk) return;
+    s->cbr_n = 1; s->cbr_make[0][0] = 0;
+    snprintf(s->cbr_name[0], sizeof s->cbr_name[0], "%s", str_get(s, k_qr_filters[0].str));   /* All Cars */
+    if (s->screen == SC_QR_CAR) {
+        for (int i = 0; i < s->ncars; i++) if (qr_car_ok(s, i)) cbr_add(s, s->cars[i].make);
+    } else {
+        int ty[QR_MAX_CARS]; uint32_t hd[QR_MAX_CARS];
+        int n = lot_collect(s->lot_filter, ty, hd);
+        for (int i = 0; i < n; i++) cbr_add(s, type_make(ty[i]));
+    }
+    if (s->cbr_n < 3) return;   /* one make: nothing to pick */
+    for (int i = 2; i < s->cbr_n; i++)   /* A-Z by name, "All Cars" stays first */
+        for (int j = i; j > 1 && name_cmp(s->cbr_name[j], s->cbr_name[j - 1]) < 0; j--) {
+            char m[24], nm[32];
+            memcpy(m, s->cbr_make[j], sizeof m); memcpy(s->cbr_make[j], s->cbr_make[j - 1], sizeof m); memcpy(s->cbr_make[j - 1], m, sizeof m);
+            memcpy(nm, s->cbr_name[j], sizeof nm); memcpy(s->cbr_name[j], s->cbr_name[j - 1], sizeof nm); memcpy(s->cbr_name[j - 1], nm, sizeof nm);
+        }
+    const char *cur = s->screen == SC_QR_CAR ? s->qr_make : s->lot_make;
+    s->cbr_sel = 0;
+    for (int i = 1; i < s->cbr_n; i++) if (!strcmp(s->cbr_make[i], cur)) s->cbr_sel = i;
+    s->cbr_top = s->cbr_sel >= MCL_ROWS ? s->cbr_sel - MCL_ROWS + 1 : 0;
+    if (!s->cbr_anim) s->cbr_anim = (FengAnim *)malloc(sizeof *s->cbr_anim);
+    if (!s->cbr_anim) return;
+    feng_anim_init(s->cbr_anim, pk);
+    anim_fadein(s->cbr_anim);
+    s->cbr_on = 1;
+    cbr_scripts(s, 1);
+    printf("car select: brand list, %d brands\n", s->cbr_n - 1);
+}
+static void cbr_input(Shop *s, int key) {
+    s->snd_done = 1;
+    if (key == SHOP_KEY_UP || key == SHOP_KEY_DOWN) {
+        int k = s->cbr_sel + (key == SHOP_KEY_UP ? -1 : 1);
+        if (k < 0 || k >= s->cbr_n) return;
+        s->cbr_sel = k;
+        if (k < s->cbr_top) s->cbr_top = k;
+        if (k >= s->cbr_top + MCL_ROWS) s->cbr_top = k - MCL_ROWS + 1;
+        cbr_scripts(s, 0);
+        audio_fe_play(key == SHOP_KEY_UP ? FE_SND_UP : FE_SND_DOWN);
+    } else if (key == SHOP_KEY_OK) {
+        audio_fe_play(FE_SND_SELECT);
+        s->cbr_on = 0;
+        const char *m = s->cbr_make[s->cbr_sel];
+        printf("car select: brand %s\n", m[0] ? m : "(all)");
+        if (s->screen == SC_QR_CAR) {
+            snprintf(s->qr_make, sizeof s->qr_make, "%s", m);
+            snprintf(g_qr_make, sizeof g_qr_make, "%s", m);
+            qr_build_cars(s);
+            qr_car_moved(s);
+        } else if (s->screen == SC_CAREER_LOT) {
+            snprintf(s->lot_make, sizeof s->lot_make, "%s", m);
+            lot_build(s, s->lot_filter);
+            s->lot_bar = 1;
+            lot_refresh(s);
+        }
+    } else if (key == SHOP_KEY_BACK || key == SHOP_KEY_TRI) {
+        audio_fe_play(FE_SND_BACK);
+        s->cbr_on = 0;
+    }
+}
 static void shop_input_screen(Shop *s, int key) {
     if (dlg_open(s)) { if (key != SHOP_KEY_HELP) dlg_input(s, key); return; }
     if (s->mc_view != MCV_OFF && key != SHOP_KEY_HELP) { mc_input(s, key == SHOP_KEY_TRI ? SHOP_KEY_BACK : key); return; }
+    if (s->cbr_on && (s->screen == SC_QR_CAR || s->screen == SC_CAREER_LOT)) { if (key != SHOP_KEY_HELP) cbr_input(s, key); return; }
+    s->cbr_on = 0;
+    if (key == SHOP_KEY_TRI && (s->screen == SC_QR_CAR || s->screen == SC_CAREER_LOT)) {   /* port: the brand list */
+        cbr_open(s);
+        if (s->cbr_on) { audio_fe_play(FE_SND_SELECT); s->snd_done = 1; }
+        return;
+    }
     if (key == SHOP_KEY_HELP) { help_open(s); return; }
     if (key == SHOP_KEY_TRI && s->screen != SC_CTL && s->screen != SC_JUKE) key = SHOP_KEY_BACK;   /* Triangle backs out */
     switch (s->screen) {
@@ -11586,6 +11748,7 @@ void shop_update(Shop *s, float dt) {
     if (dlg_open(s) && s->dlg_anim) feng_anim_tick(s->dlg_anim, (int)(dt * 1000.0f + 0.5f));
     if (s->mc_view != MCV_OFF && s->mc_anim) feng_anim_tick(s->mc_anim, (int)(dt * 1000.0f + 0.5f));
     if (s->mc_view == MCV_LIST && s->mcl_anim) feng_anim_tick(s->mcl_anim, (int)(dt * 1000.0f + 0.5f));
+    if (s->cbr_on && s->cbr_anim) feng_anim_tick(s->cbr_anim, (int)(dt * 1000.0f + 0.5f));
     if (s->mc_view == MCV_KB) kb_tick(s, (int)(dt * 1000.0f + 0.5f));
     for (int i = 0; i < (int)NELEM(list); i++) {
         Scroller *sc = list[i];
@@ -11877,6 +12040,7 @@ static int pad_token(const Shop *s, const char *q, int *glyph, const char **txt,
         { "$JOY_EVENT_FENG_CANCEL$", HUD_PAD_CIRCLE }, { "$JOY_EVENT_FENG_BUTTON0$", HUD_PAD_SQUARE },
         { "$JOY_EVENT_FENG_LTRIGGER$", HUD_PAD_LBTN }, { "$JOY_EVENT_FENG_RTRIGGER$", HUD_PAD_RBTN },
         { "$JOY_EVENT_FENG_START$", HUD_PAD_START },
+        { "$PORT_PAD_TRIANGLE$", HUD_PAD_TRIANGLE },   /* port: the car selects' brand list */
         { "$JOY_EVENT_FENG_HELP$", -1, "SELECT" },
         { "$JOY_EVENT_FENG_PAD_UP$", HUD_PAD_DPAD_UD }, { "$JOY_EVENT_FENG_PAD_DOWN$", HUD_PAD_DPAD_UD },
         { "$JOY_EVENT_FENG_PAD_LEFT$", HUD_PAD_DPAD_LR }, { "$JOY_EVENT_FENG_PAD_RIGHT$", HUD_PAD_DPAD_LR },
@@ -12665,6 +12829,38 @@ static void mc_draw(Shop *s, const DC *dc0) {
     memcpy(s->qr_rowobj, keep, sizeof keep);
 }
 
+static void cbr_draw(Shop *s, const DC *dc) {
+    const FengPackage *lp = s->pk[PK_MC_LIST];
+    if (!s->cbr_on || !lp || !s->cbr_anim || (s->screen != SC_QR_CAR && s->screen != SC_CAREER_LOT)) return;
+    static const char *otxt[FENG_MAX_OBJ];
+    unsigned char keep[FENG_MAX_OBJ];
+    memcpy(keep, s->qr_rowobj, sizeof keep);
+    memset(s->qr_rowobj, 0, sizeof s->qr_rowobj);
+    memset(otxt, 0, sizeof otxt);
+    for (int r = 0; r < MCL_ROWS; r++) {
+        int k = s->cbr_top + r, on = qr_pool(lp, QP_NAME, r + 1), od = qr_pool(lp, QP_DATA, r + 1);
+        if (on >= 0) otxt[on] = k < s->cbr_n ? s->cbr_name[k] : "";
+        if (od >= 0) otxt[od] = "";
+    }
+    int o;
+    /* the car select's own title sits where the list's is: the list's title stays empty and
+       "Select Brand" goes in its header; the screen under it dimmed (MC_List is drawn over
+       MC_Main's backdrop in the game) */
+    if ((o = feng_find(lp, O_MC_TITLE)) >= 0) otxt[o] = "";
+    if ((o = feng_find(lp, O_MCL_HEAD)) >= 0) otxt[o] = str_get(s, hash_more(0xffffffffu, "UI_SELECT_BRAND"));
+    {
+        static const float dim[4] = { 0.0f, 0.0f, 0.0f, 0.75f };
+        float v[20];
+        put_vert(v, -1, -1, 0, 1); put_vert(v + 5, 1, -1, 1, 1); put_vert(v + 10, 1, 1, 1, 0); put_vert(v + 15, -1, 1, 0, 0);
+        draw_quads(dc, 0, v, 1, dim, 0);
+    }
+    if ((o = feng_find(lp, O_MCL_BACK)) >= 0) otxt[o] = str_get(s, 0x001335f0u);   /* BACK */
+    Texts t; memset(&t, 0, sizeof t);
+    DC d = *dc;
+    draw_anim_package(s, &d, PK_MC_LIST, s->cbr_anim, &t, otxt);
+    memcpy(s->qr_rowobj, keep, sizeof keep);
+}
+
 /* the movie letterboxed over black (IG_PlayMovie) */
 static void movie_draw(Shop *s, const DC *dc) {
     static const float black[4] = { 0, 0, 0, 1 }, white[4] = { 1, 1, 1, 1 };
@@ -12941,6 +13137,12 @@ void shop_draw(Shop *s, const RProg *rp, GpuMesh *quad, int width, int height) {
         /* RefreshHeader 800df4d0 mode 2: 0xa936c3a2 keeps its package text (Square =
            Customize, BeginCarCustomize entry 2) */
         t.xh = xh; t.xt = xt; t.nx = s->qr_cust ? 4 : 3;
+        if (s->qr_make[0]) {   /* port: the brand list's pick next to the filter */
+            static char ft[96]; char bn[32];
+            make_label(s, s->qr_make, bn, sizeof bn);
+            snprintf(ft, sizeof ft, "%s: %s", xt[1], bn);
+            xt[1] = ft;
+        }
         if (c && c->variant[0]) {   /* L4b: a preset livery variant -- the title names the livery, nothing else changes */
             static char vt[96];
             snprintf(vt, sizeof vt, "%s (%s)", xt[0], c->vlabel);
@@ -13424,6 +13626,7 @@ void shop_draw(Shop *s, const RProg *rp, GpuMesh *quad, int width, int height) {
     }
     }
     if (rating_shown(s)) draw_rating(s, &dc);
+    cbr_draw(s, &dc);
     if (s->mc_view != MCV_OFF) mc_draw(s, &dc);
     if (dlg_open(s) && s->dlg_anim) {         /* the dialog over the screen */
         const FengPackage *pk = s->pk[s->dlg_pk];
