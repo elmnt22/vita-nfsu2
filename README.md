@@ -354,7 +354,8 @@ body kits, rims, paint, engine sounds and liveries: each game's own vinyls,
 colours and decals, and preset looks such as Most Wanted's cover M3 GTR. The
 presets are also offered as variants at Quick Race car select. With this many
 cars, press **Triangle** at car select for a list of brands to jump to. They drive on
-Underground 2's handling, using each car's own stats. As opponents, they only
+Underground 2's handling, using each car's own stats, and reach the same top
+speed as in their own game. As opponents, they only
 race in their own game's city. Your liveries are kept in separate files next
 to your save, so the save format doesn't change.
 
