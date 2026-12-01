@@ -526,7 +526,8 @@ static int send_list(SendFile *f, int cap, const char *game) {
     g_send.xp_sent = 0;
     if (g_send.xp) {   /* the World Expansion (conv_xp.c), each city's index last */
         XpAdd a = { f, n, cap };
-        g_send.xp_sent = xpp_send_files(xp_add, &a, cap - n) > 0;
+        g_send.xp_sent = xpp_send_files(xp_add, &a, cap - n) > 0 && xpp_maps_on() &&
+                         (xpp_city_done(0) || xpp_city_done(1));   /* a city went (the Free Run hint) */
         n = a.n;
     }
     for (int i = 0; i < n; i++) {
@@ -778,8 +779,8 @@ static void vita_report(const VitaState *was, const VitaState *now, char *msg, s
         n = strlen(msg);
         if (now->city[k] == VC_OK && was->city[k] == VC_OLD)
             snprintf(msg + n, cap - n, "\n\n%s on your Vita was out of date and has been updated.", xpp_city_name(k));
-        else if (now->city[k] == VC_OLD && xpp_city_done(k) && !g_send.xp)
-            snprintf(msg + n, cap - n, "\n\n%s on your Vita is from an older release. Tick \"World Expansion too\" and "
+        else if (now->city[k] == VC_OLD && xpp_city_done(k) && (!g_send.xp || !xpp_maps_on()))
+            snprintf(msg + n, cap - n, "\n\n%s on your Vita is from an older release. Tick \"Maps\" under World Expansion and "
                      "send again: the game now plays it from %s's own files.", xpp_city_name(k), xpp_game_name(k));
         else if (now->city[k] == VC_OLD)
             snprintf(msg + n, cap - n, "\n\n%s on your Vita is from an older release: this version plays it from %s's "
@@ -909,10 +910,10 @@ static void setting_put(const char *name, const char *v) {
 
 /* ---- the window ----------------------------------------------------------- */
 enum { ID_GAME = 100, ID_BROWSE, ID_CONVERT, ID_PROGRESS, ID_STATUS, ID_IP, ID_SEND, ID_OPEN, ID_TIMER, ID_IMPORT,
-       ID_CHECK, ID_GAMEFILES, ID_COPY, ID_XPDIR0, ID_XPDIR1, ID_XPBROWSE0, ID_XPBROWSE1, ID_XPSTATUS, ID_XPFILES };
+       ID_CHECK, ID_GAMEFILES, ID_COPY, ID_XPDIR0, ID_XPDIR1, ID_XPBROWSE0, ID_XPBROWSE1, ID_XPSTATUS, ID_XPMAPS, ID_XPCARS };
 static HWND g_game_ed, g_browse, g_bar, g_ip_ed, g_send_btn, g_open, g_import,
             g_check, g_gamefiles, g_copy;
-static HWND g_xp_ed[XPP_NCITY], g_xp_browse[XPP_NCITY], g_xpfiles;   /* the World Expansion */
+static HWND g_xp_ed[XPP_NCITY], g_xp_browse[XPP_NCITY], g_xpmaps, g_xpcars;   /* the World Expansion */
 static HFONT g_font, g_bold, g_title, g_small, g_head, g_sub, g_btnf, g_btnbig, g_glyph, g_glyph_s, g_glyph_l;
 static HBRUSH g_white;
 static int g_dpi = 96;
@@ -989,8 +990,8 @@ static int text_w(HDC dc, HFONT f, const wchar_t *s) {   /* in pixels */
 /* the layout: the header, then four cards (11-25: no Convert card, Send does it) */
 enum { CW = 600, CX0 = 16, CX1 = 584, CL = 80, CR = 564 };
 enum { HDR_H = 112 };
-static const int k_card_y[4] = { 112, 252, 420, 688 }, k_card_h[4] = { 132, 160, 260, 72 };
-#define CLIENT_H (688 + 72 + 14)
+static const int k_card_y[4] = { 112, 252, 454, 722 }, k_card_h[4] = { 132, 194, 260, 72 };
+#define CLIENT_H (722 + 72 + 14)
 #define BAR_Y (CY(2) + 210)   /* the progress bar, the result beside it, the status line under it */
 #define CY(i) (k_card_y[i])
 
@@ -1041,7 +1042,7 @@ static void ui_idle(void) {
     EnableWindow(g_gamefiles, !busy);
     EnableWindow(g_import, !busy);
     for (int c = 0; c < XPP_NCITY; c++) { EnableWindow(g_xp_ed[c], !busy); EnableWindow(g_xp_browse[c], !busy); }
-    EnableWindow(g_xpfiles, !busy);
+    EnableWindow(g_xpmaps, !busy); EnableWindow(g_xpcars, !busy);
 }
 /* the World Expansion pills: each city's state, from its folder box and the output
    (0 not set, 1 found, 2 ready to send, 3 folder not right) */
@@ -1054,7 +1055,7 @@ static void xp_status_update(void) {
         else if (xpp_dir_fix(c, dir)) { xpp_set_dir(c, dir); g_city_st[c] = xpp_city_done(c) ? 2 : 1; }
         else { xpp_set_dir(c, ""); g_city_st[c] = 3; }
     }
-    inval(CL, CY(1) + 118, CR - CL, 30);
+    inval(CL, CY(1) + 152, CR - CL, 30);
 }
 /* the line beside Check Game Files: 0 no folder, 1 found, 2 checked OK, 3 check failed,
    4 not the game's folder, 5 prepared */
@@ -1074,6 +1075,11 @@ static void game_state_update(void) {
 /* the World Expansion folder boxes -> conv_xp.c (and the settings). 0 = one is wrong
    (says so; the player fixes or clears it) */
 static int xp_read_dirs(int warn) {
+    int maps = SendMessageA(g_xpmaps, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    int cars = SendMessageA(g_xpcars, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    xpp_set_parts(maps, cars);
+    setting_put("XpMaps", maps ? "1" : "0");
+    setting_put("XpCars", cars ? "1" : "0");
     for (int c = 0; c < XPP_NCITY; c++) {
         char d[MAX_PATH]; GetWindowTextA(g_xp_ed[c], d, sizeof d);
         char *a = d; while (*a == ' ' || *a == '"') a++;
@@ -1155,8 +1161,7 @@ static void start_send(const char *ip, const char *dest) {
     if (ip) snprintf(g_send.ip, sizeof g_send.ip, "%s", ip);
     if (dest) snprintf(g_send.dest, sizeof g_send.dest, "%s", dest);
     if (with_game) snprintf(g_send.game, sizeof g_send.game, "%s", game);
-    g_send.xp = SendMessageA(g_xpfiles, BM_GETCHECK, 0, 0) == BST_CHECKED;
-    setting_put("XpFiles", g_send.xp ? "1" : "0");
+    g_send.xp = xpp_maps_on() || xpp_cars_on();   /* read with the folders (xp_read_dirs) */
     memset(&g_job, 0, sizeof g_job);
     if (have_game) {   /* checked + the caches made first (send_thread) */
         SetWindowTextA(g_game_ed, game);
@@ -1360,6 +1365,8 @@ static void build_ui(void) {
         g_xp_ed[c] = mk_edit(CL + 96, ry, 278, 30, ID_XPDIR0 + c);
         g_xp_browse[c] = mk("BUTTON", "Browse...", BS_OWNERDRAW, 464, ry, 100, 30, ID_XPBROWSE0 + c, g_btnf);
     }
+    g_xpmaps = mk("BUTTON", "Maps: Rockport and Palmont", BS_AUTOCHECKBOX, CL, y + 124, 220, 22, ID_XPMAPS, g_font);
+    g_xpcars = mk("BUTTON", "Cars: 56 add-on cars", BS_AUTOCHECKBOX, CL + 240, y + 124, 200, 22, ID_XPCARS, g_font);
     SendMessageW(g_xp_ed[0], EM_SETCUEBANNER, FALSE, (LPARAM)L"Need for Speed Most Wanted folder (optional)");
     SendMessageW(g_xp_ed[1], EM_SETCUEBANNER, FALSE, (LPARAM)L"Need for Speed Carbon folder (optional)");
     SendMessageW(g_game_ed, EM_SETCUEBANNER, FALSE, (LPARAM)L"Pick your Need for Speed Underground 2 folder");
@@ -1367,7 +1374,6 @@ static void build_ui(void) {
     y = CY(2);   /* 2. Put it on your Vita */
     g_gamefiles = mk("BUTTON", "Game files too (1.7 GB the first time, then skipped)",
                      BS_AUTOCHECKBOX, CL, y + 56, 316, 22, ID_GAMEFILES, g_font);
-    g_xpfiles = mk("BUTTON", "World Expansion too", BS_AUTOCHECKBOX, CL + 326, y + 56, 158, 22, ID_XPFILES, g_font);
     g_ip_ed = mk_edit(CL + 104, y + 90, 196, 30, ID_IP);
     g_send_btn = mk("BUTTON", "Send to Vita", BS_OWNERDRAW, CL + 312, y + 88, CR - CL - 312, 34, ID_SEND, g_btnbig);
     g_copy = mk("BUTTON", "Copy to Memory Card...", BS_OWNERDRAW, 36, y + 152, 180, 32, ID_COPY, g_btnf);
@@ -1416,8 +1422,8 @@ static void paint_all(HDC dc, int cw, int chh) {
 
     /* the cards */
     card(g, dc, 0, L"1.  Your Need for Speed Underground 2 Folder", L"Pick the folder NFSU2 is installed in.", 0);
-    card(g, dc, 1, L"Optional:  World Expansion — Rockport and Palmont",
-         L"Own Most Wanted (2005) or Carbon? Their files are sent as they are, nothing converted.", 0);
+    card(g, dc, 1, L"Optional:  World Expansion — Maps and Cars",
+         L"Own Most Wanted (2005) or Carbon? Tick what to send; their files go as they are.", 0);
     card(g, dc, 2, L"2.  Put It on Your Vita",
          L"Checks your game files, then sends them to your PS Vita over Wi-Fi or USB.", 0);
     card(g, dc, 3, L"Optional:  Bring Your PC Career",
@@ -1461,7 +1467,7 @@ static void paint_all(HDC dc, int cw, int chh) {
         text_at(dc, g_font, RGB(40, 52, 70), CL, CY(1) + 52 + c * 36, 94, 30, c ? L"Carbon:" : L"Most Wanted:",
                 DT_SINGLELINE | DT_VCENTER);
     {
-        int x = CL, y = CY(1) + 122;
+        int x = CL, y = CY(1) + 156;
         for (int c = 0; c < XPP_NCITY; c++) {
             static const wchar_t *st[4] = { L"Not set", L"Found — files differ", L"Ready to send", L"Folder not right" };
             wchar_t s[80]; swprintf(s, 80, L"%hs: %ls", xpp_city_name(c), st[g_city_st[c]]);
@@ -1736,8 +1742,17 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
         SetWindowTextA(g_xp_ed[c], v);
         if (v[0] && xpp_dir_fix(c, v)) xpp_set_dir(c, v);
     }
-    setting_get("XpFiles", v, sizeof v);
-    SendMessageA(g_xpfiles, BM_SETCHECK, strcmp(v, "0") ? BST_CHECKED : BST_UNCHECKED, 0);
+    {   /* Maps / Cars: as last time; before 0.3.1 one "World Expansion too" box covered both */
+        char old[8] = "1"; setting_get("XpFiles", old, sizeof old);
+        static const char *const key[2] = { "XpMaps", "XpCars" };
+        HWND box[2] = { g_xpmaps, g_xpcars };
+        for (int i = 0; i < 2; i++) {
+            if (!setting_get(key[i], v, sizeof v)) snprintf(v, sizeof v, "%s", old);
+            SendMessageA(box[i], BM_SETCHECK, strcmp(v, "0") ? BST_CHECKED : BST_UNCHECKED, 0);
+        }
+        xpp_set_parts(SendMessageA(g_xpmaps, BM_GETCHECK, 0, 0) == BST_CHECKED,
+                      SendMessageA(g_xpcars, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    }
     xpp_set_out(g_out);
     conv_set_folders("", g_out);   /* track_done reads the output's cache */
     xp_status_update();

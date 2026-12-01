@@ -24,7 +24,10 @@ const char *xpp_bun(int c);                    /* "STREAML2RA" */
 int  xpp_city_game(int c);                     /* XP_GAME_* (the marker test, xp_marker_text_ok) */
 void xpp_set_out(const char *out);             /* the Prep Tool's output folder */
 void xpp_set_dir(int c, const char *dir);      /* "" = leave the city out */
-int  xpp_any_dir(void);
+int  xpp_any_dir(void);                        /* a game folder picked and a part ticked */
+void xpp_set_parts(int maps, int cars);        /* which parts go: Maps (the cities), Cars (add-on cars) */
+int  xpp_maps_on(void);
+int  xpp_cars_on(void);
 int  xpp_dir_fix(int c, char *dir);            /* 1 = holds the city's TRACKS (dir trimmed to the game folder) */
 int  xpp_dir_detect(int c, char *out, size_t cap);   /* from the installer's registry entry */
 int  xpp_city_done(int c);                     /* its files there: ready to send */

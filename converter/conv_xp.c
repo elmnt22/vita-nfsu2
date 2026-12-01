@@ -32,6 +32,7 @@ static const City k_city[] = {
 #define VITA_DATA   "ux0:/data/NFSU2"
 
 static char g_dir[NCITY][MAX_PATH];   /* each game's folder ("" = not used) */
+static int g_maps = 1, g_cars = 1;    /* which parts go: the cities, the add-on cars */
 static char g_out[MAX_PATH];          /* the Prep Tool's output: cache\ + stage\TRACKS\ */
 
 static int file_exists(const char *p) {
@@ -50,7 +51,15 @@ const char *xpp_bun(int c) { return k_city[c].bun; }
 int xpp_city_game(int c) { return k_city[c].game; }
 void xpp_set_out(const char *out) { snprintf(g_out, sizeof g_out, "%s", out); }
 void xpp_set_dir(int c, const char *dir) { snprintf(g_dir[c], sizeof g_dir[c], "%s", dir ? dir : ""); }
-int xpp_any_dir(void) { for (int c = 0; c < NCITY; c++) if (g_dir[c][0]) return 1; return 0; }
+void xpp_set_parts(int maps, int cars) { g_maps = !!maps; g_cars = !!cars; }
+int xpp_maps_on(void) { return g_maps; }
+int xpp_cars_on(void) { return g_cars; }
+/* a game folder is picked and at least one part is ticked */
+int xpp_any_dir(void) {
+    if (!g_maps && !g_cars) return 0;
+    for (int c = 0; c < NCITY; c++) if (g_dir[c][0]) return 1;
+    return 0;
+}
 
 /* A game folder holds TRACKS\<stream>.BUN; picking TRACKS itself works too. */
 int xpp_dir_fix(int c, char *dir) {
@@ -99,6 +108,8 @@ static const GameFile k_cfiles[] = {
 #define NCARF ((int)(sizeof k_cfiles / sizeof *k_cfiles))
 #define NFILES (NCITYF + NCARF)
 static const GameFile *file_at(int i) { return i < NCITYF ? &k_files[i] : &k_cfiles[i - NCITYF]; }
+/* the file is in a ticked part and its game's folder is picked */
+static int file_wanted(int i) { return (i < NCITYF ? g_maps : g_cars) && g_dir[file_at(i)->game - 1][0]; }
 static unsigned g_crctab[256];
 static unsigned crc32_add(unsigned c, const unsigned char *p, DWORD n) {
     if (!g_crctab[1])
@@ -125,11 +136,11 @@ int xpp_check(volatile long long *bytes_out, volatile long long *total_out, char
     char p[MAX_PATH + 160], list[1400] = "";
     int nlist = 0, missing = 0, bad = 0, checked = 0;
     *bytes = 0; *total = 0;
-    for (int i = 0; i < NFILES; i++) if (g_dir[file_at(i)->game - 1][0]) *total += file_at(i)->size;
+    for (int i = 0; i < NFILES; i++) if (file_wanted(i)) *total += file_at(i)->size;
     for (int i = 0; i < NFILES; i++) {
         const GameFile *g = file_at(i);
         const char *dir = g_dir[g->game - 1];
-        if (!dir[0]) continue;
+        if (!file_wanted(i)) continue;
         checked++;
         game_path(p, sizeof p, dir, g->rel);
         long long sz = file_size(p);
@@ -154,7 +165,8 @@ int xpp_check(volatile long long *bytes_out, volatile long long *total_out, char
         }
     }
     int problems = missing + bad;
-    if (!checked) snprintf(msg, cap, "No Most Wanted or Carbon folder picked.");
+    if (!checked) snprintf(msg, cap, !g_maps && !g_cars ? "World Expansion: Maps and Cars are both unticked."
+                                                       : "No Most Wanted or Carbon folder picked.");
     else if (!problems)
         snprintf(msg, cap, "All %d World Expansion files are there and match the original games.",
                  checked);
@@ -230,22 +242,27 @@ int xpp_convert(XppJob *job, int ask_on_bad, HWND owner) {
         }
     }
     char names[64] = ""; int n = 0;
-    for (int c = 0; c < NCITY; c++) {
+    for (int c = 0; c < NCITY && g_maps; c++) {
         if (!xpp_city_done(c)) continue;
         size_t k = strlen(names);
         snprintf(names + k, sizeof names - k, "%s%s", n ? " and " : "", k_city[c].name);
         n++;
     }
+    job->msg[0] = 0;
     if (n) snprintf(job->msg, sizeof job->msg, "%s ready to send (the Vita plays %s from the game's own files, "
                     "nothing to convert).", names, n > 1 ? "them" : "it");
-    else snprintf(job->msg, sizeof job->msg, "World Expansion: no city ready (its TRACKS files are missing or "
-                  "a different size).");
+    else if (g_maps) snprintf(job->msg, sizeof job->msg, "World Expansion: no city ready (its TRACKS files are "
+                              "missing or a different size).");
     int ncar = 0;
-    for (int c = 0; c < NCITY; c++) if (xpp_cars_done(c)) ncar += cars_in(c);
+    for (int c = 0; c < NCITY && g_cars; c++) if (xpp_cars_done(c)) ncar += cars_in(c);
     if (ncar) {
         size_t k = strlen(job->msg);
-        snprintf(job->msg + k, sizeof job->msg - k, " %d add-on cars ready to send (the game prepares them on its "
-                 "next start).", ncar);
+        snprintf(job->msg + k, sizeof job->msg - k, "%s%d add-on cars ready to send (the game prepares them on its "
+                 "next start).", k ? " " : "", ncar);
+    } else if (g_cars) {
+        size_t k = strlen(job->msg);
+        snprintf(job->msg + k, sizeof job->msg - k, "%sWorld Expansion: no add-on cars ready (some car files are "
+                 "missing or a different size).", k ? " " : "");
     }
     printf("xpprep: %s\n", job->msg);
     return n > 0 || ncar > 0;
@@ -260,7 +277,7 @@ int xpp_send_files(XppSendFn add, void *ud, int cap) {
     /* the cars first (a cut-off 1 GB stream doesn't lose them): the shared files and sounds,
        the textures, then each car's GEOMETRY.BIN -- the game takes a car once that is there
        (addcar.c addcar_init) */
-    for (int c = 0; c < NCITY; c++) {
+    for (int c = 0; c < NCITY && g_cars; c++) {
         if (!xpp_cars_done(c)) continue;
         for (int pass = 0; pass < 3; pass++)
             for (int i = 0; i < NCARF && n < cap; i++) {
@@ -273,7 +290,7 @@ int xpp_send_files(XppSendFn add, void *ud, int cap) {
                 n += add(ud, l, r);
             }
     }
-    for (int c = 0; c < NCITY; c++) {
+    for (int c = 0; c < NCITY && g_maps; c++) {
         if (!xpp_city_done(c)) continue;
         for (int pass = 0; pass < 3; pass++)
             for (int i = 0; i < NCITYF && n < cap; i++) {
