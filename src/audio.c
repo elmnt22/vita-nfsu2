@@ -2405,6 +2405,13 @@ int audio_fx_loop(int set, int k) {
 /* one buffer of an effect voice into acc[0..n) (mid) and side[0..n) (right
    minus left, halved): the clip at the voice's pitch, gain ramped across the
    buffer, equal-power pan */
+/* The player add-on car's engine layers (its Ginsu voices and EE patches) against UG2's mix: at full
+   throttle in a race the UG2 engine voice measures ~0.13 RMS, a Carbon car's four Ginsu voices + both EE
+   patches ~0.25-0.35 (their samples are mastered near full scale; with the rest of the mix they clipped
+   on the Vita), an MW car's ~0.16-0.2 (sim OPENUG2_SETRMS / ENGRAW, 11-30). A port level match. */
+static float addon_eng_trim(void) {
+    return g_engine.hyb ? 0.4f : g_engine.mwhyb ? 0.8f : 1.0f;
+}
 static void fx_voice_mix(int v, float *acc, float *side, int n) {
     AudioFxVoice *fv = &g_fxvoice[v];
     FxVoiceState *st = &g_fvs[v];
@@ -2420,6 +2427,7 @@ static void fx_voice_mix(int v, float *acc, float *side, int n) {
     float g1 = fv->gain;
     if (!(g1 > 0.0f)) g1 = 0.0f;
     if (g1 > 4.0f) g1 = 4.0f;
+    if (fv->set == AFX_EEENG || fv->set == AFX_EEEXH) g1 *= addon_eng_trim();
     float pitch = fv->pitch;
     if (!(pitch > 0.25f && pitch < 4.0f)) pitch = 1.0f;
     float step = c->rate / 44100.0f * pitch;
@@ -3031,6 +3039,7 @@ static void audio_mix_body(void *ud, Uint8 *stream, int len) {
             }
             g_gin_pmul = 1.0f;
             eng *= 0.55f;   /* sweeps are recorded near full scale */
+            if (xd) eng *= addon_eng_trim();
             {   /* MW: both Ginsu voices take SNDCTRL_lowpass(m_GinsuLPFVal) (HybridMotor: the decel mix's
                    GINSU_LowPassCutoff and the distance filter); a one-pole low pass at that corner */
                 static float lpz;

@@ -4720,7 +4720,8 @@ void carsfx_player_ee(const char *carname)
             g_aep = &g_sp_ctx; continue;
         }
         memcpy(g_sp.mem, d + tmpl, (size_t)size);
-        g_sp.msize = size; g_sp.cb = 1; g_sp.row = tmpl;   /* row: the template (the instance is remade from it) */
+        g_sp.msize = size; g_sp.row = tmpl;   /* row: the template (the instance is remade from it) */
+        g_sp.cb = !mh;   /* Carbon: sounds by S10A index; MW: by its BNKl bank index, as the AI instances (cb 0) */
         g_sp.nply = md[0];
         for (int p = 0; p < g_sp.nply; p++) g_sp.ply[p] = ae_i(md + 0x18 + 4 * p) - 0x18;
         g_sp.ins = g_ee_ins[L];
