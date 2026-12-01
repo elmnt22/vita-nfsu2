@@ -139,12 +139,13 @@ saves converted for other tools are a different format. A save whose
 checksum doesn't match its contents (common with edited saves) is still
 imported, and the Prep Tool says so.
 
-## World Expansion (Rockport and Palmont)
+## World Expansion (Maps and Cars)
 
 Optional. If you own **Need for Speed Most Wanted (2005)** or **Need for Speed
-Carbon** for PC, the Prep Tool can put their cities on the Vita. Nothing is
-converted: the game plays both cities from those games' own files, so the
-tool only checks them and copies them over. You can also copy them by hand
+Carbon** for PC, the Prep Tool can put their cities (Rockport, Palmont) and
+their 56 add-on cars on the Vita. Nothing is converted: the game plays them
+from those games' own files, so the tool only checks them and copies them
+over. You can also copy them by hand
 (see the [README](../README.md#world-expansion-most-wanted-and-carbon)).
 
 1. Under **Optional: World Expansion**, pick the **Most Wanted** and/or
@@ -152,11 +153,13 @@ tool only checks them and copies them over. You can also copy them by hand
    found by themselves. Leave a box empty to skip that city. The line under
    the boxes shows each city's state: *not set*, *ready to send*, *files
    differ* or *folder not right*.
-2. **Send to Vita** / **Copy to memory card** check the cities' files and
-   take them along while **World Expansion too** is ticked (about 1.8 GB for
-   both; files already there are skipped). **Check game files** checks them
-   on their own.
-3. In the game, pick **Quick Race → Free Run**. The game finds the cities by
+2. Tick what to send: **Maps: Rockport and Palmont** (about 1.8 GB for
+   both cities), **Cars: 56 add-on cars** (about 680 MB for both games), or
+   both. Untick both to leave the World Expansion out.
+3. **Send to Vita** / **Copy to memory card** check the ticked parts' files
+   and take them along (files already there are skipped). **Check game
+   files** checks them on their own.
+4. In the game, pick **Quick Race → Free Run**. The game finds the cities by
    itself. The first trip into each city takes a few minutes longer while it
    prepares it.
 

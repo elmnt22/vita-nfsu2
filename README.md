@@ -209,8 +209,9 @@ gets your PC copy of the game ready for the Vita:
   needs go over (no `Support`, `Uninstall` or other unused files). Files
   already there are skipped: the tool remembers what it sent to each Vita or
   memory card, so sending again later only sends what changed.
-- **Sends the World Expansion cities** from your Most Wanted and/or Carbon
-  install (see [below](#world-expansion-most-wanted-and-carbon)). They need no
+- **Sends the World Expansion** from your Most Wanted and/or Carbon install:
+  the maps, the add-on cars, or both (see
+  [below](#world-expansion-most-wanted-and-carbon)). They need no
   converting; the tool just checks and copies those games' files.
 - **Imports a PC save** (see [below](#bringing-over-a-pc-save)).
 
@@ -227,7 +228,9 @@ Run **NFSU2VitaPrep.exe**. The window follows the steps from top to bottom:
    install from the registry. If it doesn't, click **Browse...** and pick
    the game folder (the one with `TRACKS` in it). **Check Game Files** checks
    it on its own; the line beside it tells you whether it's ready.
-2. **Optional: World Expansion.** Leave it empty if you only want Bayview.
+2. **Optional: World Expansion.** Pick your Most Wanted and/or Carbon
+   folder, and tick **Maps**, **Cars** or both. Leave the folders empty if
+   you only want Underground 2.
 3. **Put It on Your Vita.** Leave **Game files too** ticked the first time
    (about 1.7 GB). Sending checks your game files first. Then either:
    - **Over Wi-Fi:** start an FTP server on the Vita on port **1337** (in
@@ -330,14 +333,14 @@ Carbon's pursuit knockout events.
 1. In the [Prep Tool](#nfsu2-vita-prep-tool-pc), under **Optional: World
    Expansion**, pick your Most Wanted and/or Carbon folder (the one with
    `TRACKS` in it). Installed copies are found by themselves. Leave a box
-   empty to skip that game. Each one shows **Ready to send** when its files
+   empty to skip that game. Each city shows **Ready to send** when its files
    are there.
-2. **Send to Vita** or **Copy to Memory Card...** with **World Expansion
-   too** ticked. It checks the files against the originals, copies the same
-   files as by hand into the same folders, and skips files already there.
-   (**Check Game Files** runs the check on its own.)
-
-The Prep Tool sends the maps and the cars together.
+2. Tick **Maps: Rockport and Palmont** (untick **Cars** if you only want
+   the maps).
+3. **Send to Vita** or **Copy to Memory Card...**. It checks the files
+   against the originals, copies the same files as by hand into the same
+   folders, and skips files already there. (**Check Game Files** runs the
+   check on its own.)
 
 #### On the Vita
 
@@ -399,12 +402,11 @@ hide the cities again. Your Underground 2 career is untouched either way.
 1. In the [Prep Tool](#nfsu2-vita-prep-tool-pc), under **Optional: World
    Expansion**, pick your Most Wanted and/or Carbon folder. Installed
    copies are found by themselves. Leave a box empty to skip that game.
-2. **Send to Vita** or **Copy to Memory Card...** with **World Expansion
-   too** ticked. It checks the car files against the originals and copies
-   only the files the game reads (a little less than by hand) into the same
-   folders.
-
-The Prep Tool sends the maps and the cars together.
+2. Tick **Cars: 56 add-on cars** (untick **Maps** if you only want the
+   cars).
+3. **Send to Vita** or **Copy to Memory Card...**. It checks the car files
+   against the originals and copies only the files the game reads (a little
+   less than by hand) into the same folders, and skips files already there.
 
 #### On the Vita
 
